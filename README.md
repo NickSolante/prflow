@@ -12,6 +12,18 @@ The interactive report on a small made-up project. Each flow lists its changed s
 
 The same flow as a dependency graph, drawn around the selected symbol.
 
+## Languages
+
+| Language | Files | What is read |
+|---|---|---|
+| TypeScript, JavaScript | `.ts` `.tsx` `.mts` `.cts` `.js` `.jsx` `.mjs` `.cjs` | Functions, methods, classes, interfaces, types, enums, namespaces, module-level constants |
+| Rust | `.rs` | Functions, methods, structs, enums, traits, modules, constants, macros |
+| Python | `.py` | Functions, methods, classes, module-level assignments |
+| Go | `.go` | Functions, methods, types, interfaces, top-level constants and variables |
+| CSS, SCSS, Sass, Less | `.css` `.scss` `.sass` `.less` | Class rules only, so CSS-module uses such as `styles.tile` link to the rule |
+
+Files in any other language still appear in the report, under "Other files" with their line counts, but get no symbols or flows. TypeScript is the only language used on a real codebase so far; the others have passed the fixture tests and a few runs on open-source repositories.
+
 ## Status
 
 This is a personal project. What has and has not been exercised:
@@ -229,7 +241,7 @@ Besides unit tests, `tests/fixtures` holds small before-and-after projects in Ty
 - Mentions of a removed symbol are found by name, not resolved, and import statements are not searched. A removed symbol that shares its name with a surviving one is not checked.
 - Unchanged callers are capped at 400 candidate definitions per symbol, so a very widely used name can be under-counted.
 - Untracked files are not part of `git diff`; `git add -N` them first.
-- Languages: TypeScript, TSX, JavaScript, Rust, Python, Go, plus class rules in CSS, SCSS and Less. Other files are listed without analysis. Adding a language means a grammar crate plus a case in `classify` in `src/lang.rs`.
+- Only the languages listed under [Languages](#languages) are analysed. Adding one means a grammar crate plus a case in `classify` in `src/lang.rs`.
 
 ## Layout
 
