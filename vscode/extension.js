@@ -862,6 +862,7 @@ async function showReport(view) {
     }
     const last = details && details.lastReview;
     if (since && !last) since = false;
+    if (log && view.pr) log.appendLine(`viewed sync: ${!details ? 'off, no pull request state' : !details.filesComplete ? 'off, too many files' : !wholePr() ? 'off, not the whole pull request against its target' : `on, ${details.viewed.length} of ${details.filesTotal} files viewed`}`);
     const html = await analyse();
     const day = iso => { const d = new Date(iso); return isNaN(d) ? '' : ` on ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`; };
     let extra = note ? ` <span class="note">${escapeHtml(note)}</span>` : '';
@@ -989,9 +990,10 @@ async function showReport(view) {
           } else if (msg.type === 'issueComment') {
             result = await issueComment(view.pr, String(msg.body || ''));
           } else if (msg.type === 'viewed') {
+            // Viewed is private to you and has no line numbers, so a local copy that differs from GitHub does not matter here.
             if (!details || !wholePr()) result = { ok: false, error: 'Viewed is only synced when the whole pull request is shown against its own target.' };
-            else if (await copyDiffers(root, view.pr, '', head)) result = { ok: false, error: 'Viewed was not updated on GitHub: your copy of this branch differs from the pull request there.' };
             else result = await setViewed(details.id, String(msg.path || ''), !!msg.viewed);
+            if (log) log.appendLine(`viewed ${msg.viewed ? 'on' : 'off'} ${msg.path}: ${result.ok ? 'ok' : result.error}`);
           } else {
             result = await submitReview(root, view.pr, commit, head, msg.event, String(msg.body || ''), msg.comments);
             if (result.ok) await workspaceState.update(pendingKey, []);
