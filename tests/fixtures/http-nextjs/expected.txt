@@ -1,0 +1,23 @@
+links: names
+
+flow 1: saveProfile
+  1. saveProfile [function changed] signature: (id: string, name: string) => (id: string, name: string, bio = '') note: Signature changed
+  2. PUT [function changed]
+  saveProfile calls PUT via PUT /api/profile/:param at 2
+  sequence from saveProfile:
+      participant caller as Caller
+      participant p0 as client.ts
+      participant p1 as route.ts
+      caller->>p0: saveProfile() [changed]
+      p0->>p1: PUT /api/profile/:param [changed]
+
+flow 2: loadStats
+  1. loadStats [function changed]
+  2. handler [function changed]
+  loadStats calls handler via GET /api/stats at 6
+  sequence from loadStats:
+      participant caller as Caller
+      participant p0 as client.ts
+      participant p1 as stats.ts
+      caller->>p0: loadStats() [changed]
+      p0->>p1: GET /api/stats [changed]

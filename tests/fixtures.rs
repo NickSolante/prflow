@@ -197,3 +197,23 @@ fn python_basic() {
 fn go_basic() {
     check("go-basic");
 }
+
+#[test]
+fn http_express() {
+    check("http-express");
+}
+
+#[test]
+fn http_nextjs() {
+    check("http-nextjs");
+}
+
+#[test]
+fn http_fastapi() {
+    check("http-fastapi");
+}
+
+#[test]
+fn http_go() {
+    check("http-go");
+}

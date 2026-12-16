@@ -326,6 +326,8 @@ pub struct Workspace {
     pub used_names: bool,
     /// Definitions whose identifiers were looked up once per distinct name (see `representative`).
     pub sampled: HashSet<DefId>,
+    /// Files parsed only for their routes: other languages than the change touches.
+    route_only: HashSet<u32>,
     /// Every HTTP route in the repository: (handler, method, path segments).
     routes: Vec<(DefId, String, Vec<String>)>,
     /// Handlers waiting on a named event, job or message: (kind, name) -> handlers.
@@ -340,7 +342,11 @@ fn segments(path: &str) -> Vec<String> {
     let path = path.split_once("://").map_or(path, |(_, rest)| rest.split_once('/').map_or("", |(_, p)| p));
     path.split('/')
         .filter(|s| !s.is_empty())
-        .map(|s| if s.starts_with(':') || s.contains('*') || s.starts_with('{') { "*".to_string() } else { s.to_string() })
+        .filter(|s| *s != "{$}")
+        .map(|s| {
+            // :id, {id}, {id:int}, <int:id>, [id], *rest, and a parameter inside a word.
+            if s.starts_with(':') || s.contains(['*', '{', '<', '[']) { "*".to_string() } else { s.to_string() }
+        })
         .collect()
 }
 
@@ -385,6 +391,7 @@ impl Workspace {
             edge_cache: HashMap::new(),
             used_names: false,
             sampled: HashSet::new(),
+            route_only: HashSet::new(),
             routes: Vec::new(),
             listeners: HashMap::new(),
             tables: HashMap::new(),
@@ -439,31 +446,54 @@ impl Workspace {
         // Only languages the change touches can link to it.
         let families: HashSet<u8> = self.seed.iter().filter_map(|p| Lang::from_path(p)).map(Lang::family).collect();
         // Read file contents one by one (git serves them from a single process), then parse on all cores.
+        // A request in the change can reach a route written in any language, so those files are
+        // read for routes alone, and only when they look like they declare one.
+        let has_requests = self
+            .seed
+            .iter()
+            .filter_map(|p| self.by_path.get(p).copied().flatten())
+            .any(|i| self.files[i as usize].http_calls.iter().any(|c| !c.path.is_empty()));
         let mut pending = Vec::new();
         for p in paths {
             let Some(lang) = Lang::from_path(&p) else { continue };
-            if self.by_path.contains_key(&p) || (!families.is_empty() && !families.contains(&lang.family())) {
+            if self.by_path.contains_key(&p) {
+                continue;
+            }
+            let foreign = !families.is_empty() && !families.contains(&lang.family());
+            if foreign && !(has_requests && matches!(lang, Lang::Rust | Lang::Python | Lang::Go)) {
                 continue;
             }
             let src = self.source.read(&p);
-            pending.push((p, lang, src));
+            if foreign && !src.as_deref().is_some_and(lang::may_declare_routes) {
+                continue;
+            }
+            pending.push((p, lang, src, foreign));
         }
-        let parsed: Vec<(String, Option<ParsedFile>)> = pending
+        let parsed: Vec<(String, Option<ParsedFile>, bool)> = pending
             .into_par_iter()
-            .map(|(p, lang, src)| {
+            .map(|(p, lang, src, foreign)| {
                 let file = src.filter(|s| parseable(s)).and_then(|s| lang::parse(&p, lang, &s));
-                (p, file)
+                (p, file, foreign)
             })
             .collect();
-        for (p, file) in parsed {
+        for (p, file, foreign) in parsed {
+            if foreign && file.as_ref().is_none_or(|f| f.routes.is_empty()) {
+                continue;
+            }
             let id = file.map(|f| {
                 self.files.push(f);
                 (self.files.len() - 1) as u32
             });
+            if foreign {
+                self.route_only.extend(id);
+            }
             self.by_path.insert(p, id);
         }
         let mut names: HashMap<String, Vec<DefId>> = HashMap::new();
         for (fi, file) in self.files.iter().enumerate() {
+            if self.route_only.contains(&(fi as u32)) {
+                continue;
+            }
             for (di, d) in file.defs.iter().enumerate().skip(1) {
                 if !matches!(d.kind, Kind::Impl | Kind::Style) {
                     names.entry(d.name.clone()).or_default().push((fi as u32, di as u32));
@@ -471,12 +501,7 @@ impl Workspace {
             }
         }
         self.names = Some(names);
-        self.routes = self
-            .files
-            .iter()
-            .enumerate()
-            .flat_map(|(fi, f)| f.routes.iter().map(move |r| ((fi as u32, r.def as u32), r.method.clone(), segments(&r.path))))
-            .collect();
+        self.routes = self.collect_routes();
         self.listeners.clear();
         self.tables.clear();
         for (fi, f) in self.files.iter().enumerate() {
@@ -487,6 +512,49 @@ impl Workspace {
                 self.tables.entry(table.to_lowercase()).or_default().push((fi as u32, *def as u32));
             }
         }
+    }
+
+    /// Every route with the definition it links to. A handler passed by name resolves to the one
+    /// function or method of that name: in the same file, else in a file the route's file imports,
+    /// else anywhere in the language. Otherwise the route links to the code that registers it.
+    fn collect_routes(&self) -> Vec<(DefId, String, Vec<String>)> {
+        let wanted: HashSet<&str> = self.files.iter().flat_map(|f| f.routes.iter()).filter_map(|r| r.handler.as_deref()).collect();
+        let mut by_name: HashMap<&str, Vec<DefId>> = HashMap::new();
+        if !wanted.is_empty() {
+            for (fi, f) in self.files.iter().enumerate() {
+                for (di, d) in f.defs.iter().enumerate().skip(1) {
+                    if matches!(d.kind, Kind::Function | Kind::Method) && wanted.contains(d.name.as_str()) {
+                        by_name.entry(d.name.as_str()).or_default().push((fi as u32, di as u32));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (fi, f) in self.files.iter().enumerate() {
+            for r in &f.routes {
+                let mut target = (fi as u32, r.def as u32);
+                if let Some(h) = r.handler.as_deref() {
+                    // A named handler that can't be pinned to one definition links nowhere:
+                    // pointing at the registering function (often `main`) would be a wrong link.
+                    let Some(cands) = by_name.get(h) else { continue };
+                    let same_lang: Vec<DefId> = cands.iter().copied().filter(|c| self.files[c.0 as usize].lang.family() == f.lang.family()).collect();
+                    let local: Vec<DefId> = same_lang.iter().copied().filter(|c| c.0 == fi as u32).collect();
+                    let imported: Vec<DefId> =
+                        same_lang.iter().copied().filter(|c| c.0 != fi as u32 && f.imports.contains(module_name(self.path(*c)))).collect();
+                    let pool = if !local.is_empty() {
+                        local
+                    } else if !imported.is_empty() {
+                        imported
+                    } else {
+                        same_lang
+                    };
+                    let [only] = pool.as_slice() else { continue };
+                    target = *only;
+                }
+                out.push((target, r.method.clone(), segments(&r.path)));
+            }
+        }
+        out
     }
 
     /// The definition a reference points at, then up to six implementations of it.
@@ -751,18 +819,21 @@ impl Workspace {
             let want = segments(&c.path);
             let mut best: Vec<(usize, DefId, String)> = Vec::new();
             for (handler, method, route) in &self.routes {
-                if *method != c.method || route.is_empty() || route.len() > want.len() {
+                if (*method != c.method && method != "*") || route.is_empty() || route.len() > want.len() {
                     continue;
                 }
                 let tail = &want[want.len() - route.len()..];
                 let fits = route.iter().zip(tail).all(|(r, w)| r == "*" || w == "*" || r == w);
                 let literal = route.iter().zip(tail).filter(|(r, w)| *r != "*" && r == w).count();
                 if fits && literal > 0 {
-                    best.push((literal * 2 + route.len(), *handler, format!("{method} /{}", route.join("/").replace('*', ":param"))));
+                    best.push((literal * 2 + route.len(), *handler, format!("{} /{}", c.method, route.join("/").replace('*', ":param"))));
                 }
             }
             let top = best.iter().map(|b| b.0).max().unwrap_or(0);
             best.retain(|b| b.0 == top);
+            // Several routes of one handler (GET and POST on one path, stacked decorators) are not a tie.
+            let mut seen = HashSet::new();
+            best.retain(|b| seen.insert(b.1));
             if let [(_, handler, label)] = best.as_slice() {
                 if *handler != id {
                     edges.push(Edge { to: *handler, call: true, byte: c.byte, line: c.row as usize + 1, ctx: Vec::new(), via: Some(label.clone()) });

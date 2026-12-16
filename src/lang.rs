@@ -158,9 +158,9 @@ pub struct ParsedFile {
     pub imports: String,
     /// Top-level statements as (first line, last line, ignorable) — imports and comments are ignorable.
     pub top_spans: Vec<(usize, usize, bool)>,
-    /// HTTP routes this file serves (NestJS-style decorators).
+    /// HTTP routes this file serves: decorators, registration calls, or its place in the tree.
     pub routes: Vec<Route>,
-    /// HTTP requests this file makes with a literal path.
+    /// HTTP requests this file makes. An empty path is a URL built at runtime, which never links.
     pub http_calls: Vec<HttpCall>,
     /// CSS-module imports as (local name, import source).
     pub css_imports: Vec<(String, String)>,
@@ -196,10 +196,13 @@ pub struct SqlTable {
 
 #[derive(Clone, Debug)]
 pub struct Route {
-    /// Handler method.
+    /// Definition the route is declared in: the handler method, or the code that registers it.
     pub def: usize,
+    /// Upper-case verb, or `*` for any method.
     pub method: String,
     pub path: String,
+    /// Last name of a handler that is passed by name (`listUsers`, `controller.list`).
+    pub handler: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -686,9 +689,19 @@ fn http_call(n: Node, src: &[u8]) -> Option<(String, String)> {
         }
         _ => return None,
     };
-    let path = literal_path(first, src)?;
+    let dynamic = callee.kind() == "identifier";
+    let Some(path) = literal_path(first, src) else {
+        // `fetch(url)`: the URL is built at runtime. Other `x.get(var)` calls are usually maps.
+        return dynamic.then_some((method, String::new()));
+    };
     // A request path, not a map key or a config name.
-    (path.starts_with('/') || path.starts_with("http") || path.starts_with("*/")).then_some((method, path))
+    if path.starts_with('/') || path.starts_with("http") || path.starts_with("*/") {
+        Some((method, path))
+    } else if dynamic && path.starts_with('*') {
+        Some((method, String::new()))
+    } else {
+        None
+    }
 }
 
 /// `@Get(':id')` -> ("Get", ":id"); `@Controller()` -> ("Controller", "").
@@ -978,6 +991,7 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
         file.defs.iter().filter_map(|d| d.name_pos.map(|(r, c)| (r, c[0]))).collect();
     // A cursor walk avoids allocating a child list per node; this pass visits every node.
     let web = lang.family() == 0;
+    let mut scan = may_declare_routes(src).then(RouteScan::default);
     let migration = web && path.to_ascii_lowercase().contains("migration");
     let mut controllers: Vec<(usize, String)> = Vec::new();
     let mut handlers: Vec<(usize, String, String)> = Vec::new();
@@ -1033,12 +1047,18 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
                     file.css_imports.extend(css_import(n, src));
                 }
             }
+            if let Some(sc) = scan.as_mut() {
+                sc.visit(n, k, &ancestors, src, &file, lang);
+            }
             if web && k == "decorator" {
                 if let Some((name, path)) = decorator_call(n, src) {
                     let def = file.def_at_byte(n.start_byte());
                     match name.as_str() {
                         "Controller" => controllers.push((def, path)),
-                        "Get" | "Post" | "Put" | "Patch" | "Delete" => handlers.push((def, name.to_uppercase(), path)),
+                        "RequestMapping" | "Route" if file.defs[def].kind == Kind::Class => controllers.push((def, path)),
+                        _ if decorator_verb(&name).is_some() && file.defs[def].kind == Kind::Method => {
+                            handlers.push((def, decorator_verb(&name).unwrap_or_default(), path))
+                        }
                         "OnEvent" if !path.is_empty() => file.listeners.push((def, "event", path)),
                         "Process" if !path.is_empty() => file.listeners.push((def, "job", path)),
                         "MessagePattern" | "EventPattern" if !path.is_empty() => file.listeners.push((def, "message", path)),
@@ -1092,9 +1112,599 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
             .find(|(c, _)| Some(&file.defs[*c].name) == owner.as_ref())
             .map(|(_, p)| p.as_str())
             .unwrap_or("");
-        file.routes.push(Route { def, method, path: format!("{prefix}/{path}") });
+        file.routes.push(Route { def, method, path: format!("{prefix}/{path}"), handler: None });
+    }
+    if let Some(found) = scan.take() {
+        found.finish(&mut file);
+    }
+    if web {
+        file_routes(&mut file, root, src);
     }
     Some(file)
+}
+
+// ---------------------------------------------------------------------------
+// HTTP routes declared in code or implied by a file's place in the tree.
+// ---------------------------------------------------------------------------
+
+/// `Get`, `get`, `GET`, `GetMapping` -> "GET".
+fn decorator_verb(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    let verb = lower.strip_suffix("mapping").unwrap_or(&lower);
+    HTTP_VERBS.contains(&verb).then(|| verb.to_uppercase())
+}
+
+/// Cheap test that a file may declare a route: a quote followed by `/`, or by a verb and a space
+/// and `/` (Go 1.22 patterns such as "GET /users/{id}"). Files that fail it are not parsed for routes.
+pub fn may_declare_routes(src: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 1 < src.len() {
+        if matches!(src[i], b'"' | b'\'' | b'`') {
+            let mut j = i + 1;
+            while j < src.len() && j < i + 9 && src[j].is_ascii_uppercase() {
+                j += 1;
+            }
+            if src[i + 1] == b'/' || (j > i + 1 && j + 1 < src.len() && src[j] == b' ' && src[j + 1] == b'/') {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// A string literal's content in any of the supported languages, with no interpolation.
+fn str_lit(n: Node, src: &[u8]) -> Option<String> {
+    let raw = text(n, src);
+    let unquote = |s: &str| {
+        let q = if s.starts_with("\"\"\"") || s.starts_with("'''") { 3 } else { 1 };
+        s.get(q..s.len().checked_sub(q)?).map(str::to_string)
+    };
+    match n.kind() {
+        "string" => {
+            // Python prefix: r"..." is fine, f"..." and b"..." are not paths.
+            let prefix: String = raw.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            if prefix.to_ascii_lowercase().contains(['f', 'b']) {
+                return None;
+            }
+            unquote(&raw[prefix.len()..])
+        }
+        "interpreted_string_literal" | "raw_string_literal" | "string_literal" => {
+            raw.get(1..raw.len().checked_sub(1)?).map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+/// What a call passes after the path.
+#[derive(Debug)]
+enum ArgDesc {
+    /// A function, arrow function, closure or lambda written in place.
+    Func,
+    /// A name or `a.b.c` chain: last name and leftmost name.
+    Name(String, String),
+    Other,
+}
+
+fn arg_desc(n: Node, src: &[u8]) -> ArgDesc {
+    match n.kind() {
+        "arrow_function" | "function_expression" | "function" | "generator_function" | "func_literal" | "lambda"
+        | "closure_expression" => ArgDesc::Func,
+        "identifier" => ArgDesc::Name(text(n, src).to_string(), text(n, src).to_string()),
+        "member_expression" | "selector_expression" | "scoped_identifier" => {
+            let last = field(n, "property").or_else(|| field(n, "field")).or_else(|| field(n, "name"));
+            let mut root = n;
+            while let Some(o) = field(root, "object").or_else(|| field(root, "operand")).or_else(|| field(root, "path")) {
+                root = o;
+            }
+            match last {
+                Some(l) if root.kind() == "identifier" => ArgDesc::Name(text(l, src).to_string(), text(root, src).to_string()),
+                _ => ArgDesc::Other,
+            }
+        }
+        _ => ArgDesc::Other,
+    }
+}
+
+/// True when `word` appears in `hay` as a whole identifier.
+fn has_word(hay: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    hay.match_indices(word).any(|(at, _)| {
+        !hay[..at].chars().next_back().is_some_and(ident) && !hay[at + word.len()..].chars().next().is_some_and(ident)
+    })
+}
+
+/// Names a request's config object or payload usually has; never a handler.
+const NOT_HANDLERS: [&str; 12] = ["config", "cfg", "options", "opts", "params", "headers", "data", "body", "payload", "init", "settings", "query"];
+/// Receivers whose `.get('/x', callback)` is a request, not a route.
+const CLIENT_RECEIVERS: [&str; 10] = ["$", "jQuery", "http", "https", "axios", "request", "superagent", "got", "ky", "$http"];
+
+#[derive(PartialEq)]
+enum Mode {
+    /// A later argument must be a function defined or imported here.
+    Checked,
+    /// Any named or inline handler will do (`HandleFunc`, which no client uses).
+    Lenient,
+    /// Already known to be a route.
+    Direct,
+}
+
+struct Cand {
+    def: usize,
+    methods: Vec<String>,
+    path: String,
+    args: Vec<ArgDesc>,
+    mode: Mode,
+    handler: Option<String>,
+    /// Variable the route is registered on, for group prefixes.
+    recv: Option<String>,
+    /// (parameter name, prefix) of enclosing `Route("/p", func(r) {...})` callbacks.
+    scopes: Vec<(String, String)>,
+    /// Start of the call, when it may also have been recorded as a request.
+    call_byte: Option<usize>,
+}
+
+/// Route candidates collected during the walk and settled once imports are known.
+#[derive(Default)]
+struct RouteScan {
+    cands: Vec<Cand>,
+    /// (definition, variable) -> (parent variable, prefix) for router groups.
+    groups: Vec<((usize, String), (Option<String>, String))>,
+    /// Python candidates, whose prefix comes from the router variable.
+    py: Vec<usize>,
+}
+
+impl RouteScan {
+    fn visit(&mut self, n: Node, k: &str, ancestors: &[Node], src: &[u8], file: &ParsedFile, lang: Lang) {
+        match (lang, k) {
+            (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "call_expression") => self.js_call(n, src, file),
+            (Lang::Python, "decorator") => self.py_decorator(n, src, file),
+            (Lang::Python, "assignment") => self.py_assign(n, src),
+            (Lang::Go, "call_expression") => self.go_call(n, ancestors, src, file),
+            (Lang::Go, "short_var_declaration" | "assignment_statement") => self.go_group(n, src, file),
+            (Lang::Rust, "call_expression") => self.rust_route(n, src, file),
+            (Lang::Rust, "attribute_item") => self.rust_attr(n, src, file),
+            _ => {}
+        }
+    }
+
+    fn arg_list(n: Node) -> Vec<Node> {
+        let Some(args) = field(n, "arguments") else { return Vec::new() };
+        let mut w = args.walk();
+        args.named_children(&mut w).filter(|a| !a.kind().contains("comment")).collect()
+    }
+
+    fn js_call(&mut self, n: Node, src: &[u8], file: &ParsedFile) {
+        let Some(callee) = field(n, "function").filter(|c| c.kind() == "member_expression") else { return };
+        let Some(prop) = field(callee, "property") else { return };
+        let verb = text(prop, src);
+        if !HTTP_VERBS.contains(&verb) {
+            return;
+        }
+        let object = field(callee, "object");
+        if object.is_some_and(|o| o.kind() == "identifier" && CLIENT_RECEIVERS.contains(&text(o, src))) {
+            return;
+        }
+        // `await client.get('/x', cb)`, `return ...` and `.then(...)` consume the result: a request.
+        if let Some(p) = n.parent() {
+            let pk = p.kind();
+            let thenned = pk == "member_expression" && field(p, "property").is_some_and(|x| matches!(text(x, src), "then" | "catch" | "finally"));
+            if pk == "await_expression" || pk == "return_statement" || thenned {
+                return;
+            }
+        }
+        let args = Self::arg_list(n);
+        let def = file.def_at_byte(n.start_byte());
+        let first_path = args.first().and_then(|a| literal_path(*a, src)).filter(|p| p.starts_with('/'));
+        let (path, rest, call_byte) = match first_path {
+            Some(p) => (p, &args[1..], Some(n.start_byte())),
+            None => {
+                // app.route('/x').get(handler)
+                let mut cur = object;
+                let mut path = None;
+                while let Some(c) = cur.filter(|c| c.kind() == "call_expression") {
+                    let Some(cc) = field(c, "function").filter(|f| f.kind() == "member_expression") else { break };
+                    let name = field(cc, "property").map(|p| text(p, src)).unwrap_or("");
+                    if name == "route" {
+                        path = Self::arg_list(c).first().and_then(|a| literal_path(*a, src)).filter(|p| p.starts_with('/'));
+                        break;
+                    }
+                    if !HTTP_VERBS.contains(&name) {
+                        break;
+                    }
+                    cur = field(cc, "object");
+                }
+                match path {
+                    Some(p) => (p, &args[..], None),
+                    None => return,
+                }
+            }
+        };
+        let args: Vec<ArgDesc> = rest.iter().map(|a| arg_desc(*a, src)).collect();
+        self.cands.push(Cand { def, methods: vec![verb.to_uppercase()], path, args, mode: Mode::Checked, handler: None, recv: None, scopes: Vec::new(), call_byte });
+    }
+
+    fn py_decorator(&mut self, n: Node, src: &[u8], file: &ParsedFile) {
+        let Some(call) = n.named_child(0).filter(|c| c.kind() == "call") else { return };
+        let Some(callee) = field(call, "function").filter(|c| c.kind() == "attribute") else { return };
+        let Some(attr) = field(callee, "attribute").map(|a| text(a, src)) else { return };
+        let recv = field(callee, "object").filter(|o| o.kind() == "identifier").map(|o| text(o, src).to_string());
+        if recv.as_deref().is_some_and(|r| matches!(r, "mock" | "mocker" | "patch" | "monkeypatch")) {
+            return;
+        }
+        let Some(func) = n.parent().filter(|p| p.kind() == "decorated_definition").and_then(|p| field(p, "definition")) else { return };
+        if func.kind() != "function_definition" {
+            return;
+        }
+        let Some(name) = field(func, "name") else { return };
+        let def = file.def_at_byte(name.start_byte());
+        let Some(args) = field(call, "arguments") else { return };
+        let mut w = args.walk();
+        let items: Vec<Node> = args.named_children(&mut w).collect();
+        let mut path = items.iter().find(|a| a.kind() == "string").and_then(|a| str_lit(*a, src));
+        let mut methods: Vec<String> = Vec::new();
+        for a in items.iter().filter(|a| a.kind() == "keyword_argument") {
+            let (Some(key), Some(value)) = (field(*a, "name"), field(*a, "value")) else { continue };
+            match text(key, src) {
+                "path" if path.is_none() => path = str_lit(value, src),
+                "methods" => {
+                    let mut vw = value.walk();
+                    methods.extend(value.named_children(&mut vw).filter_map(|m| str_lit(m, src)).map(|m| m.to_uppercase()));
+                }
+                _ => {}
+            }
+        }
+        let Some(path) = path.filter(|p| p.starts_with('/') || p.is_empty()) else { return };
+        let methods = if HTTP_VERBS.contains(&attr) {
+            vec![attr.to_uppercase()]
+        } else if matches!(attr, "route" | "api_route") {
+            if methods.is_empty() { vec!["GET".to_string()] } else { methods }
+        } else {
+            return;
+        };
+        self.py.push(self.cands.len());
+        self.cands.push(Cand { def, methods, path, args: Vec::new(), mode: Mode::Direct, handler: None, recv, scopes: Vec::new(), call_byte: None });
+    }
+
+    /// `router = APIRouter(prefix="/users")`, `bp = Blueprint("x", __name__, url_prefix="/users")`.
+    fn py_assign(&mut self, n: Node, src: &[u8]) {
+        let (Some(left), Some(right)) = (field(n, "left"), field(n, "right")) else { return };
+        if left.kind() != "identifier" || right.kind() != "call" {
+            return;
+        }
+        let Some(callee) = field(right, "function") else { return };
+        let name = text(callee, src).rsplit('.').next().unwrap_or("");
+        if !matches!(name, "APIRouter" | "Blueprint" | "Router") {
+            return;
+        }
+        let Some(args) = field(right, "arguments") else { return };
+        let mut w = args.walk();
+        for a in args.named_children(&mut w).filter(|a| a.kind() == "keyword_argument") {
+            let (Some(key), Some(value)) = (field(a, "name"), field(a, "value")) else { continue };
+            if matches!(text(key, src), "prefix" | "url_prefix") {
+                if let Some(p) = str_lit(value, src) {
+                    self.groups.push(((0, text(left, src).to_string()), (None, p)));
+                }
+            }
+        }
+    }
+
+    /// `g := r.Group("/api")`, `s := r.PathPrefix("/api").Subrouter()`.
+    fn go_group(&mut self, n: Node, src: &[u8], file: &ParsedFile) {
+        let (Some(left), Some(right)) = (field(n, "left"), field(n, "right")) else { return };
+        let (Some(var), Some(call)) = (left.named_child(0), right.named_child(0)) else { return };
+        if left.named_child_count() != 1 || right.named_child_count() != 1 || var.kind() != "identifier" || call.kind() != "call_expression" {
+            return;
+        }
+        let Some(sel) = field(call, "function").filter(|f| f.kind() == "selector_expression") else { return };
+        let method = field(sel, "field").map(|f| text(f, src)).unwrap_or("");
+        let operand = field(sel, "operand");
+        let (parent, prefix) = match method {
+            "Group" => {
+                let Some(p) = Self::arg_list(call).first().and_then(|a| str_lit(*a, src)) else { return };
+                (operand.filter(|o| o.kind() == "identifier").map(|o| text(o, src).to_string()), p)
+            }
+            "Subrouter" => {
+                let Some(pc) = operand.filter(|o| o.kind() == "call_expression") else { return };
+                let Some(ps) = field(pc, "function").filter(|f| f.kind() == "selector_expression") else { return };
+                if field(ps, "field").map(|f| text(f, src)) != Some("PathPrefix") {
+                    return;
+                }
+                let Some(p) = Self::arg_list(pc).first().and_then(|a| str_lit(*a, src)) else { return };
+                (field(ps, "operand").filter(|o| o.kind() == "identifier").map(|o| text(o, src).to_string()), p)
+            }
+            _ => return,
+        };
+        let def = file.def_at_byte(n.start_byte());
+        self.groups.push(((def, text(var, src).to_string()), (parent, prefix)));
+    }
+
+    fn go_call(&mut self, n: Node, ancestors: &[Node], src: &[u8], file: &ParsedFile) {
+        let Some(callee) = field(n, "function") else { return };
+        let (name, operand) = match callee.kind() {
+            "selector_expression" => match field(callee, "field") {
+                Some(f) => (text(f, src), field(callee, "operand")),
+                None => return,
+            },
+            "identifier" => (text(callee, src), None),
+            _ => return,
+        };
+        let args = Self::arg_list(n);
+        let Some(first) = args.first().and_then(|a| str_lit(*a, src)) else { return };
+        let lower = name.to_ascii_lowercase();
+        let (methods, path, mode) = if HTTP_VERBS.contains(&lower.as_str()) && first.starts_with('/') {
+            (vec![lower.to_uppercase()], first, Mode::Checked)
+        } else if matches!(name, "HandleFunc" | "Handle") {
+            let (method, path) = match first.split_once(' ') {
+                Some((m, rest)) if !m.is_empty() && m.chars().all(|c| c.is_ascii_uppercase()) => (m.to_string(), rest.trim().to_string()),
+                _ => ("*".to_string(), first),
+            };
+            if !path.starts_with('/') {
+                return;
+            }
+            // gorilla: r.HandleFunc("/x", h).Methods("GET")
+            let mut methods = vec![method];
+            if let Some(chain) = n.parent().filter(|p| p.kind() == "selector_expression" && field(*p, "field").is_some_and(|f| text(f, src) == "Methods")) {
+                if let Some(call) = chain.parent().filter(|c| c.kind() == "call_expression") {
+                    let listed: Vec<String> = Self::arg_list(call).iter().filter_map(|a| str_lit(*a, src)).map(|m| m.to_uppercase()).collect();
+                    if !listed.is_empty() {
+                        methods = listed;
+                    }
+                }
+            }
+            (methods, path, Mode::Lenient)
+        } else {
+            return;
+        };
+        let def = file.def_at_byte(n.start_byte());
+        // chi: r.Route("/api", func(r chi.Router) { r.Get("/x", h) })
+        let mut scopes: Vec<(String, String)> = Vec::new();
+        for (i, a) in ancestors.iter().enumerate() {
+            if a.kind() != "func_literal" || i < 2 || ancestors[i - 1].kind() != "argument_list" {
+                continue;
+            }
+            let Some(call) = ancestors[i - 1].parent().filter(|c| c.kind() == "call_expression") else { continue };
+            let Some(sel) = field(call, "function").filter(|f| f.kind() == "selector_expression") else { continue };
+            if field(sel, "field").map(|f| text(f, src)) != Some("Route") {
+                continue;
+            }
+            let lit = Self::arg_list(call).first().and_then(|x| str_lit(*x, src));
+            let param = field(*a, "parameters")
+                .and_then(|p| p.named_child(0))
+                .and_then(|d| field(d, "name").or_else(|| d.named_child(0)))
+                .map(|x| text(x, src).to_string());
+            let outer = field(sel, "operand").filter(|o| o.kind() == "identifier").map(|o| text(o, src).to_string());
+            let base = outer.and_then(|o| scopes.iter().rev().find(|(p, _)| *p == o).map(|(_, pre)| pre.clone())).unwrap_or_default();
+            if let (Some(param), Some(lit)) = (param, lit) {
+                scopes.push((param, format!("{}/{}", base.trim_end_matches('/'), lit.trim_start_matches('/'))));
+            }
+        }
+        let recv = operand.filter(|o| o.kind() == "identifier").map(|o| text(o, src).to_string());
+        let args: Vec<ArgDesc> = args[1..].iter().map(|a| arg_desc(*a, src)).collect();
+        self.cands.push(Cand { def, methods, path, args, mode, handler: None, recv, scopes, call_byte: None });
+    }
+
+    /// axum: `.route("/users/:id", get(list).post(create))`.
+    fn rust_route(&mut self, n: Node, src: &[u8], file: &ParsedFile) {
+        let Some(callee) = field(n, "function") else { return };
+        let name = match callee.kind() {
+            "field_expression" => field(callee, "field").map(|f| text(f, src)),
+            "scoped_identifier" => field(callee, "name").map(|f| text(f, src)),
+            "identifier" => Some(text(callee, src)),
+            _ => None,
+        };
+        if name != Some("route") {
+            return;
+        }
+        let args = Self::arg_list(n);
+        let (Some(path), Some(router)) = (args.first().and_then(|a| str_lit(*a, src)).filter(|p| p.starts_with('/')), args.get(1)) else { return };
+        let def = file.def_at_byte(n.start_byte());
+        let mut cur = *router;
+        while cur.kind() == "call_expression" {
+            let Some(f) = field(cur, "function") else { break };
+            let (verb, next) = match f.kind() {
+                "identifier" => (text(f, src), None),
+                "scoped_identifier" => (field(f, "name").map(|x| text(x, src)).unwrap_or(""), None),
+                "field_expression" => (field(f, "field").map(|x| text(x, src)).unwrap_or(""), field(f, "value")),
+                _ => break,
+            };
+            let method = if HTTP_VERBS.contains(&verb) {
+                Some(verb.to_uppercase())
+            } else if verb == "any" {
+                Some("*".to_string())
+            } else {
+                None
+            };
+            if let Some(method) = method {
+                let handler = match Self::arg_list(cur).first().map(|a| arg_desc(*a, src)) {
+                    Some(ArgDesc::Func) => Some(None),
+                    Some(ArgDesc::Name(last, _)) => Some(Some(last)),
+                    _ => None,
+                };
+                if let Some(handler) = handler {
+                    self.cands.push(Cand { def, methods: vec![method], path: path.clone(), args: Vec::new(), mode: Mode::Direct, handler, recv: None, scopes: Vec::new(), call_byte: None });
+                }
+            }
+            match next {
+                Some(v) => cur = v,
+                None => break,
+            }
+        }
+    }
+
+    /// actix and rocket: `#[get("/users/{id}")] async fn show() {}`.
+    fn rust_attr(&mut self, n: Node, src: &[u8], file: &ParsedFile) {
+        let raw = text(n, src);
+        let Some(body) = raw.strip_prefix("#[").and_then(|r| r.strip_suffix(']')) else { return };
+        let Some((name, rest)) = body.split_once('(') else { return };
+        let verb = name.trim().rsplit("::").next().unwrap_or("");
+        if !HTTP_VERBS.contains(&verb) {
+            return;
+        }
+        let Some(q) = rest.find('"') else { return };
+        let Some(len) = rest[q + 1..].find('"') else { return };
+        let path = rest[q + 1..q + 1 + len].to_string();
+        if !path.starts_with('/') {
+            return;
+        }
+        let mut next = n.next_named_sibling();
+        while let Some(s) = next.filter(|s| s.kind() == "attribute_item" || s.kind().contains("comment")) {
+            next = s.next_named_sibling();
+        }
+        let Some(func) = next.filter(|f| f.kind() == "function_item") else { return };
+        let Some(fname) = field(func, "name") else { return };
+        let def = file.def_at_byte(fname.start_byte());
+        self.cands.push(Cand { def, methods: vec![verb.to_uppercase()], path, args: Vec::new(), mode: Mode::Direct, handler: None, recv: None, scopes: Vec::new(), call_byte: None });
+    }
+
+    fn prefix_of(&self, def: usize, var: &str, depth: usize) -> String {
+        if depth > 6 {
+            return String::new();
+        }
+        match self.groups.iter().rev().find(|((d, v), _)| *d == def && v == var) {
+            Some((_, (parent, prefix))) => {
+                let outer = parent.as_deref().map(|p| self.prefix_of(def, p, depth + 1)).unwrap_or_default();
+                format!("{}/{}", outer.trim_end_matches('/'), prefix.trim_start_matches('/'))
+            }
+            None => String::new(),
+        }
+    }
+
+    fn finish(self, file: &mut ParsedFile) {
+        let mut as_routes: HashSet<usize> = HashSet::new();
+        let mut out: Vec<Route> = Vec::new();
+        for (i, c) in self.cands.iter().enumerate() {
+            let handler = match c.mode {
+                Mode::Direct => c.handler.clone(),
+                _ => {
+                    let known = |name: &str, root: &str| {
+                        !NOT_HANDLERS.contains(&name)
+                            && (file.defs.iter().any(|d| d.name == name && matches!(d.kind, Kind::Function | Kind::Method))
+                                || has_word(&file.imports, name)
+                                || (root != name && has_word(&file.imports, root)))
+                    };
+                    let qualifies = |a: &ArgDesc| match a {
+                        ArgDesc::Func => true,
+                        ArgDesc::Name(last, root) => (c.mode == Mode::Lenient && !NOT_HANDLERS.contains(&last.as_str())) || known(last, root),
+                        ArgDesc::Other => false,
+                    };
+                    match c.args.iter().rev().find(|a| qualifies(a)) {
+                        Some(ArgDesc::Name(last, _)) => Some(last.clone()),
+                        Some(_) => None,
+                        None => continue,
+                    }
+                }
+            };
+            let prefix = if self.py.contains(&i) {
+                c.recv.as_deref().map(|r| self.prefix_of(0, r, 0)).unwrap_or_default()
+            } else if let Some(r) = c.recv.as_deref() {
+                match c.scopes.iter().rev().find(|(p, _)| p == r) {
+                    Some((_, pre)) => pre.clone(),
+                    None => self.prefix_of(c.def, r, 0),
+                }
+            } else {
+                String::new()
+            };
+            if let Some(b) = c.call_byte {
+                as_routes.insert(b);
+            }
+            for method in &c.methods {
+                let (prefix, path) = (prefix.trim_matches('/'), c.path.trim_start_matches('/'));
+                let path = if prefix.is_empty() { format!("/{path}") } else { format!("/{prefix}/{path}") };
+                out.push(Route { def: c.def, method: method.clone(), path, handler: handler.clone() });
+            }
+        }
+        file.http_calls.retain(|h| !as_routes.contains(&h.byte));
+        file.routes.extend(out);
+    }
+}
+
+/// Segment of a file-based route path: `[id]` -> `:id`, `[...slug]` -> `*`; groups and slots vanish.
+fn file_segment(s: &str) -> Option<String> {
+    if (s.starts_with('(') && s.ends_with(')')) || s.starts_with('@') {
+        return None;
+    }
+    if s.starts_with("[[") || s.starts_with("[...") {
+        return Some("*".to_string());
+    }
+    if let Some(p) = s.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        return Some(format!(":{p}"));
+    }
+    Some(s.to_string())
+}
+
+/// Routes that follow from where the file sits: Next.js, SvelteKit and Nuxt/Nitro.
+fn file_routes(file: &mut ParsedFile, root: Node, src: &[u8]) {
+    if !matches!(file.lang, Lang::TypeScript | Lang::JavaScript) {
+        return;
+    }
+    let path = file.path.clone();
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some((last, dirs)) = parts.split_last() else { return };
+    let Some((stem, _)) = last.rsplit_once('.') else { return };
+    let after = |idx: usize| -> Vec<String> { dirs[idx + 1..].iter().filter_map(|s| file_segment(s)).collect() };
+    let verbs: Vec<(usize, String)> = file
+        .defs
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, d)| d.container.is_none() && matches!(d.kind, Kind::Function | Kind::Const) && matches!(d.name.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE"))
+        .map(|(i, d)| (i, d.name.clone()))
+        .collect();
+    let join = |segs: Vec<String>| format!("/{}", segs.join("/"));
+    let with_stem = |mut segs: Vec<String>, stem: &str| {
+        if stem != "index" {
+            segs.extend(file_segment(stem));
+        }
+        segs
+    };
+    let mut found: Vec<(usize, String, String)> = Vec::new();
+    if stem == "route" || stem == "+server" {
+        let base = if stem == "route" {
+            dirs.iter().position(|d| *d == "app")
+        } else {
+            dirs.windows(2).position(|w| w[0] == "src" && w[1] == "routes").map(|i| i + 1)
+        };
+        if let Some(idx) = base {
+            for (def, m) in &verbs {
+                found.push((*def, m.clone(), join(after(idx))));
+            }
+        }
+    } else {
+        let default_def = || {
+            let mut w = root.walk();
+            for c in root.children(&mut w) {
+                if c.kind() == "export_statement" && text(c, src).trim_start().starts_with("export default") {
+                    if let Some(v) = field(c, "value").filter(|v| v.kind() == "identifier") {
+                        let name = text(v, src);
+                        return file.defs.iter().position(|d| d.name == name && d.container.is_none());
+                    }
+                    return Some(file.def_at_byte(c.start_byte()));
+                }
+            }
+            None
+        };
+        if let Some(idx) = dirs.windows(2).position(|w| w[0] == "pages" && w[1] == "api") {
+            if let Some(def) = default_def() {
+                let mut segs = vec!["api".to_string()];
+                segs.extend(after(idx + 1));
+                found.push((def, "*".to_string(), join(with_stem(segs, stem))));
+            }
+        } else if let Some(idx) = dirs.windows(2).position(|w| w[0] == "server" && (w[1] == "api" || w[1] == "routes")) {
+            if let Some(def) = default_def() {
+                let mut segs: Vec<String> = if dirs[idx + 1] == "api" { vec!["api".to_string()] } else { Vec::new() };
+                segs.extend(after(idx + 1));
+                let (name, method) = match stem.rsplit_once('.') {
+                    Some((n, m)) if HTTP_VERBS.contains(&m) => (n, m.to_uppercase()),
+                    _ => (stem, "*".to_string()),
+                };
+                found.push((def, method, join(with_stem(segs, name))));
+            }
+        }
+    }
+    for (def, method, path) in found {
+        file.routes.push(Route { def, method, path, handler: None });
+    }
 }
 
 #[cfg(test)]
@@ -1208,6 +1818,192 @@ export class M1700000000000 {
         let c = parse("Card.module.css", Lang::Css, css).unwrap();
         let rules: Vec<_> = c.defs.iter().skip(1).map(|d| (d.name.as_str(), d.start_line, d.end_line)).collect();
         assert_eq!(rules, vec![("tile", 2, 2), ("tileSmall", 2, 2), ("tile", 4, 4)]);
+    }
+
+    fn route_list(path: &str, lang: Lang, src: &str) -> Vec<String> {
+        let f = parse(path, lang, src.as_bytes()).unwrap();
+        f.routes
+            .iter()
+            .map(|r| match &r.handler {
+                Some(h) => format!("{} {} -> {h}", r.method, r.path),
+                None => format!("{} {}", r.method, r.path),
+            })
+            .collect()
+    }
+
+    fn call_list(path: &str, lang: Lang, src: &str) -> Vec<String> {
+        let f = parse(path, lang, src.as_bytes()).unwrap();
+        f.http_calls.iter().map(|c| format!("{} {}", c.method, c.path)).collect()
+    }
+
+    #[test]
+    fn route_or_request_in_script_calls() {
+        let src = "
+import { listUsers } from './users';
+import { config } from './cfg';
+import { usersController } from './c';
+function show(req, res) {}
+const settings = { a: 1 };
+app.get('/users', listUsers);
+router.post('/users/:id', auth, show);
+fastify.get('/inline', { schema }, async (req) => req.id);
+app.put('/ctl', usersController.update);
+app.route('/chain').get(show).post((req, res) => {});
+api.get('/a', { params });
+api.get('/b', config);
+api.get('/c', settings);
+client.get('/d', cfg.params);
+map.get(key);
+const r = await client.get('/e', show);
+$.get('/f', function (d) {});
+http.get('/g', (res) => {});
+client.get('/h', show).then(x => x);
+";
+        assert_eq!(
+            route_list("src/app.ts", Lang::TypeScript, src),
+            vec![
+                "GET /users -> listUsers",
+                "POST /users/:id -> show",
+                "GET /inline",
+                "PUT /ctl -> update",
+                "POST /chain",
+                "GET /chain -> show",
+            ]
+        );
+        assert_eq!(call_list("src/app.ts", Lang::TypeScript, src), vec!["GET /a", "GET /b", "GET /c", "GET /d", "GET /e", "GET /f", "GET /g", "GET /h"]);
+    }
+
+    #[test]
+    fn dynamic_fetch_has_an_empty_path() {
+        let src = "export const a = (u) => fetch(u); export const b = () => fetch(`${base}/x`); export const c = () => fetch(`${u}`, { method: 'POST' }); const d = m.get(k);";
+        assert_eq!(call_list("a.ts", Lang::TypeScript, src), vec!["GET ", "GET */x", "POST "]);
+    }
+
+    #[test]
+    fn decorator_routes_in_any_case() {
+        let src = "
+@Controller('users')
+class A {
+  @Get() all() {}
+  @get(':id') one() {}
+  @PostMapping('bulk') bulk() {}
+  @DELETE(':id') drop() {}
+}
+@RequestMapping('orders')
+class B {
+  @Put('x') put() {}
+}
+";
+        assert_eq!(route_list("a.ts", Lang::TypeScript, src), vec!["GET users/", "GET users/:id", "POST users/bulk", "DELETE users/:id", "PUT orders/x"]);
+    }
+
+    #[test]
+    fn python_routes() {
+        let src = r#"
+from fastapi import APIRouter
+router = APIRouter(prefix="/users")
+bp = Blueprint("b", __name__, url_prefix="/shop")
+
+@app.get("/health")
+def health(): pass
+
+@router.post("/{user_id}/invite")
+async def invite(user_id: int): pass
+
+@bp.route("/items", methods=["GET", "POST"])
+def items(): pass
+
+@app.route("/plain")
+def plain(): pass
+
+@mock.patch("/dev/null")
+def test_x(): pass
+
+@app.get(f"/dyn/{x}")
+def dyn(): pass
+"#;
+        assert_eq!(
+            route_list("app.py", Lang::Python, src),
+            vec!["GET /health", "POST /users/{user_id}/invite", "GET /shop/items", "POST /shop/items", "GET /plain"]
+        );
+        let f = parse("app.py", Lang::Python, src.as_bytes()).unwrap();
+        assert_eq!(f.defs[f.routes[0].def].name, "health");
+    }
+
+    #[test]
+    fn go_routes() {
+        let src = r#"package main
+import ("net/http"; "x/handlers")
+func list(w http.ResponseWriter, r *http.Request) {}
+func main() {
+	r := gin.New()
+	r.GET("/users", list)
+	r.POST("/users/:id", handlers.Create)
+	api := r.Group("/api")
+	v1 := api.Group("/v1")
+	v1.DELETE("/items/:id", list)
+	c.Get("/chi-inline", func(w http.ResponseWriter, r *http.Request) {})
+	mux.HandleFunc("GET /go/{id}", list)
+	mux.HandleFunc("/any", other)
+	http.HandleFunc("/plain", list)
+	gm.HandleFunc("/g", list).Methods("PUT", "PATCH")
+	r.Route("/outer", func(r chi.Router) {
+		r.Get("/in", list)
+	})
+	client.Post("/api/x", "application/json", buf)
+	resp, _ := http.Get("/y")
+}
+"#;
+        assert_eq!(
+            route_list("main.go", Lang::Go, src),
+            vec![
+                "GET /users -> list",
+                "POST /users/:id -> Create",
+                "DELETE /api/v1/items/:id -> list",
+                "GET /chi-inline",
+                "GET /go/{id} -> list",
+                "* /any -> other",
+                "* /plain -> list",
+                "PUT /g -> list",
+                "PATCH /g -> list",
+                "GET /outer/in -> list",
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_routes() {
+        let src = r#"
+use axum::routing::{get, post};
+async fn list() {}
+#[get("/actix/{id}")]
+async fn show() {}
+fn app() -> Router {
+    Router::new().route("/users/:id", get(list).post(create)).route("/closure", get(|| async {})).route("/x", get(h.layer(l)))
+}
+"#;
+        assert_eq!(route_list("a.rs", Lang::Rust, src), vec!["GET /actix/{id}", "GET /closure", "POST /users/:id -> create", "GET /users/:id -> list"]);
+    }
+
+    #[test]
+    fn file_based_routes() {
+        let verbs = "export async function GET() {}\nexport const POST = async () => {};\n";
+        let r = |p: &str, src: &str| route_list(p, Lang::TypeScript, src);
+        assert_eq!(r("web/src/app/api/users/[id]/route.ts", verbs), vec!["GET /api/users/:id", "POST /api/users/:id"]);
+        assert_eq!(r("app/(shop)/docs/[...slug]/route.ts", verbs), vec!["GET /docs/*", "POST /docs/*"]);
+        assert_eq!(r("src/routes/api/items/+server.ts", verbs), vec!["GET /api/items", "POST /api/items"]);
+        assert_eq!(r("pages/api/users/index.ts", "export default function handler(req, res) {}"), vec!["* /api/users"]);
+        assert_eq!(r("pages/api/users/[id].ts", "export default function handler(req, res) {}"), vec!["* /api/users/:id"]);
+        assert_eq!(r("server/api/users/[id].get.ts", "export default defineEventHandler(() => 1)"), vec!["GET /api/users/:id"]);
+        assert_eq!(r("server/routes/ping.ts", "export default defineEventHandler(() => 1)"), vec!["* /ping"]);
+        assert!(r("src/lib/route.ts", verbs).is_empty());
+    }
+
+    #[test]
+    fn may_declare_routes_prefilter() {
+        assert!(may_declare_routes(b"app.get('/x', h)"));
+        assert!(may_declare_routes(b"HandleFunc(\"GET /x\", h)"));
+        assert!(!may_declare_routes(b"let a = \"hello world\"; let b = 4 / 2;"));
     }
 
     #[test]

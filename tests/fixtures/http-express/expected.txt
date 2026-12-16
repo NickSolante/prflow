@@ -1,0 +1,22 @@
+links: names
+
+flow 1: inviteUser
+  1. inviteUser [function changed]
+  2. register [function changed]
+  3. listUsers [function changed]
+  4. loadUsers [function changed]
+  inviteUser calls register via POST /api/users/:param/invite at 9
+  register uses listUsers at 4
+  loadUsers calls listUsers via GET /api/users at 4
+  sequence from inviteUser:
+      participant caller as Caller
+      participant p0 as api.ts
+      participant p1 as routes.ts
+      caller->>p0: inviteUser() [changed]
+      p0->>p1: POST /api/users/:param/invite [changed]
+  sequence from loadUsers:
+      participant caller as Caller
+      participant p0 as api.ts
+      participant p1 as users.ts
+      caller->>p0: loadUsers() [changed]
+      p0->>p1: GET /api/users [changed]
