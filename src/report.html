@@ -655,7 +655,15 @@ function talkText(s) {
   const all = threadsIn(s), open = all.filter(t => !t.resolved).length;
   return open ? `${open} open ${open === 1 ? 'conversation' : 'conversations'}` : `${plural(all.length, 'conversation')}, resolved`;
 }
-const symId = s => `${s.file}::${s.name}`;
+// A tick is kept per file and name. Two symbols can share both (a type and a value, a CSS class in two rules),
+// so the later ones by line get #2, #3, or ticking one would untick the other.
+const ids = new Map(), seenIds = {};
+for (const s of [...R.flows.flatMap(f => f.symbols), ...R.isolated, ...R.tests].sort((a, b) => a.line - b.line)) {
+  const k = `${s.file}::${s.name}`;
+  seenIds[k] = (seenIds[k] || 0) + 1;
+  ids.set(s, seenIds[k] > 1 ? `${k}#${seenIds[k]}` : k);
+}
+const symId = s => ids.get(s);
 function symHash(s) {
   const text = s.code ? s.code.lines.join('\n') + '|' + s.code.changed.join(',') : `${s.added}:${s.removed}`;
   let hash = 5381;
