@@ -5,6 +5,7 @@
 
 use crate::git::Source;
 use crate::lang::{self, Ctx, Kind, Lang, ParsedFile, Ref};
+use crate::openapi;
 use anyhow::{Context, Result};
 use protobuf::Message;
 use rayon::prelude::*;
@@ -453,6 +454,9 @@ impl Workspace {
             .iter()
             .filter_map(|p| self.by_path.get(p).copied().flatten())
             .any(|i| self.files[i as usize].http_calls.iter().any(|c| !c.path.is_empty()));
+        // A checked-in OpenAPI spec names routes with their full paths; its handlers may be in any language.
+        let spec_ops = if has_requests { self.spec_operations() } else { Vec::new() };
+        let needles: Vec<&str> = spec_ops.iter().filter_map(|o| o.operation_id.as_deref()).flat_map(openapi::needles).collect();
         let mut pending = Vec::new();
         for p in paths {
             let Some(lang) = Lang::from_path(&p) else { continue };
@@ -460,24 +464,39 @@ impl Workspace {
                 continue;
             }
             let foreign = !families.is_empty() && !families.contains(&lang.family());
-            if foreign && !(has_requests && matches!(lang, Lang::Rust | Lang::Python | Lang::Go)) {
+            let routes_ok = !foreign || (has_requests && matches!(lang, Lang::Rust | Lang::Python | Lang::Go));
+            if foreign && !routes_ok && needles.is_empty() {
                 continue;
             }
             let src = self.source.read(&p);
-            if foreign && !src.as_deref().is_some_and(lang::may_declare_routes) {
-                continue;
+            let mut routes_ok = routes_ok;
+            let mut keep = false;
+            if foreign {
+                routes_ok = routes_ok && src.as_deref().is_some_and(lang::may_declare_routes);
+                keep = !needles.is_empty()
+                    && src.as_deref().is_some_and(|s| {
+                        let text = String::from_utf8_lossy(s);
+                        needles.iter().any(|n| text.contains(n))
+                    });
+                if !routes_ok && !keep {
+                    continue;
+                }
             }
-            pending.push((p, lang, src, foreign));
+            pending.push((p, lang, src, foreign, routes_ok, keep));
         }
-        let parsed: Vec<(String, Option<ParsedFile>, bool)> = pending
+        let parsed: Vec<(String, Option<ParsedFile>, bool, bool)> = pending
             .into_par_iter()
-            .map(|(p, lang, src, foreign)| {
-                let file = src.filter(|s| parseable(s)).and_then(|s| lang::parse(&p, lang, &s));
-                (p, file, foreign)
+            .map(|(p, lang, src, foreign, routes_ok, keep)| {
+                let mut file = src.filter(|s| parseable(s)).and_then(|s| lang::parse(&p, lang, &s));
+                // Read for the spec's handlers alone: its own routes are not wanted.
+                if !routes_ok && let Some(f) = file.as_mut() {
+                    f.routes.clear();
+                }
+                (p, file, foreign, keep)
             })
             .collect();
-        for (p, file, foreign) in parsed {
-            if foreign && file.as_ref().is_none_or(|f| f.routes.is_empty()) {
+        for (p, file, foreign, keep) in parsed {
+            if foreign && !keep && file.as_ref().is_none_or(|f| f.routes.is_empty()) {
                 continue;
             }
             let id = file.map(|f| {
@@ -502,6 +521,7 @@ impl Workspace {
         }
         self.names = Some(names);
         self.routes = self.collect_routes();
+        self.add_spec_routes(&spec_ops);
         self.listeners.clear();
         self.tables.clear();
         for (fi, f) in self.files.iter().enumerate() {
@@ -512,6 +532,57 @@ impl Workspace {
                 self.tables.entry(table.to_lowercase()).or_default().push((fi as u32, *def as u32));
             }
         }
+    }
+
+    /// Operations of the OpenAPI or Swagger specs among the repository's files, in the analysed revision.
+    fn spec_operations(&mut self) -> Vec<openapi::Operation> {
+        let mut out = Vec::new();
+        for p in self.source.list_files().unwrap_or_default() {
+            if !openapi::is_spec_path(&p) {
+                continue;
+            }
+            let Some(bytes) = self.source.read(&p) else { continue };
+            if bytes.len() > 8 * 1024 * 1024 {
+                continue;
+            }
+            out.extend(openapi::parse(&p, &String::from_utf8_lossy(&bytes)).unwrap_or_default());
+        }
+        out
+    }
+
+    /// A spec operation whose handler is found (see `openapi::pick`) becomes a route with its full
+    /// path. It replaces the code route of the same handler and method, since the spec knows the
+    /// real prefix. An operation whose handler is missing or ambiguous adds nothing.
+    fn add_spec_routes(&mut self, ops: &[openapi::Operation]) {
+        if ops.is_empty() {
+            return;
+        }
+        let mut defs: Vec<(&str, Option<&str>, DefId)> = Vec::new();
+        for (fi, f) in self.files.iter().enumerate() {
+            // UI components are never handlers.
+            if f.lang == Lang::Tsx || f.path.ends_with(".jsx") {
+                continue;
+            }
+            for (di, d) in f.defs.iter().enumerate().skip(1) {
+                let id = (fi as u32, di as u32);
+                // A function that sends a request is a client (often generated and named after the
+                // operationId), not the handler that serves it.
+                let client = f.http_calls.iter().any(|c| c.def == di);
+                if matches!(d.kind, Kind::Function | Kind::Method) && !self.is_test(id) && !client {
+                    defs.push((d.name.as_str(), d.container.as_deref(), id));
+                }
+            }
+        }
+        let mut found: Vec<(DefId, String, Vec<String>)> = Vec::new();
+        for op in ops {
+            let Some(handler) = op.operation_id.as_deref().and_then(|id| openapi::pick(id, &defs)) else { continue };
+            let route = (handler, op.method.clone(), segments(&op.path));
+            if !found.contains(&route) {
+                found.push(route);
+            }
+        }
+        self.routes.retain(|(h, m, _)| !found.iter().any(|(fh, fm, _)| fh == h && fm == m));
+        self.routes.extend(found);
     }
 
     /// Every route with the definition it links to. A handler passed by name resolves to the one
@@ -826,7 +897,9 @@ impl Workspace {
                 let fits = route.iter().zip(tail).all(|(r, w)| r == "*" || w == "*" || r == w);
                 let literal = route.iter().zip(tail).filter(|(r, w)| *r != "*" && r == w).count();
                 if fits && literal > 0 {
-                    best.push((literal * 2 + route.len(), *handler, format!("{} /{}", c.method, route.join("/").replace('*', ":param"))));
+                    // A route as long as the request, matching all of it, beats any route matching its tail.
+                    let exact = if route.len() == want.len() { 1 << 20 } else { 0 };
+                    best.push((exact + literal * 2 + route.len(), *handler, format!("{} /{}", c.method, route.join("/").replace('*', ":param"))));
                 }
             }
             let top = best.iter().map(|b| b.0).max().unwrap_or(0);

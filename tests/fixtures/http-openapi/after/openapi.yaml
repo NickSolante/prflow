@@ -1,0 +1,19 @@
+openapi: 3.0.3
+info:
+  title: Users
+  version: '1'
+servers:
+  - url: /api
+paths:
+  /admin/users/{id}:
+    get:
+      operationId: getAdminUser
+      responses:
+        200:
+          description: ok
+  /public/users/{id}:
+    get:
+      operationId: getPublicUser
+      responses:
+        200:
+          description: ok

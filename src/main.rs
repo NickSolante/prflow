@@ -8,6 +8,7 @@ mod autoindex;
 mod git;
 mod graph;
 mod lang;
+mod openapi;
 mod report;
 mod resolve;
 

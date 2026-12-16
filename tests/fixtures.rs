@@ -217,3 +217,8 @@ fn http_fastapi() {
 fn http_go() {
     check("http-go");
 }
+
+#[test]
+fn http_openapi() {
+    check("http-openapi");
+}

@@ -1,0 +1,15 @@
+links: names
+
+flow 1: loadAdminUser
+  1. loadAdminUser [function changed]
+  2. getAdminUser [function changed] outside: server/routes/adminUsers.ts (top level) warn: Used outside this PR, and no test appears to refer to it
+  loadAdminUser calls getAdminUser via GET /api/admin/users/:param at 2
+  sequence from loadAdminUser:
+      participant caller as Caller
+      participant p0 as api.ts
+      participant p1 as adminUsers.ts
+      caller->>p0: loadAdminUser() [changed]
+      p0->>p1: GET /api/admin/users/:param [changed]
+
+isolated:
+  getPublicUser [function changed] outside: server/routes/publicUsers.ts (top level) warn: Used outside this PR, and no test appears to refer to it
