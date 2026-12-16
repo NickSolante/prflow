@@ -1040,6 +1040,13 @@ if (R.deleted && R.deleted.length) {
              d.mentions.map((m, i) => [i ? ', ' : '', (() => { const u = editorUrl(m.file, m.line); return u ? h('a', { href: u, 'data-file': m.file, 'data-line': m.line }, `${m.file}:${m.line}`) : `${m.file}:${m.line}`; })()]),
              d.mentions_total > d.mentions.length ? ` and ${d.mentions_total - d.mentions.length} more` : ''])))));
 }
+if (R.unlinked_requests.length) {
+  add(h('h2', {}, 'Requests not linked'), h('table', {},
+    h('tr', {}, h('th', {}, 'Request'), h('th', {}, 'In'), h('th', {}, 'Reason')),
+    R.unlinked_requests.map(u => h('tr', {}, h('td', {}, h('code', {}, u.path ? `${u.method} ${u.path}` : `${u.method} (runtime URL)`)),
+      h('td', {}, h('code', {}, u.symbol), ' ', h('span', { class: 'mono' }, `${u.file}:${u.line}`)),
+      h('td', {}, u.reason)))));
+}
 if (R.other_files.length) {
   add(h('h2', {}, 'Other files'), h('table', {},
     h('tr', {}, h('th', {}, 'File'), h('th', {}, 'Change'), h('th', {}, 'Note')),

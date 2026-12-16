@@ -4,9 +4,13 @@ flow 1: inviteUser
   1. inviteUser [function changed]
   2. register [function changed]
   3. listUsers [function changed]
-  4. loadUsers [function changed]
+  4. itemById [function new]
+  5. itemByName [function new]
+  6. loadUsers [function changed]
   inviteUser calls register via POST /api/users/:param/invite at 9
   register uses listUsers at 4
+  register uses itemById at 5
+  register uses itemByName at 6
   loadUsers calls listUsers via GET /api/users at 4
   sequence from inviteUser:
       participant caller as Caller
@@ -20,3 +24,13 @@ flow 1: inviteUser
       participant p1 as users.ts
       caller->>p0: loadUsers() [changed]
       p0->>p1: GET /api/users [changed]
+
+isolated:
+  loadFrom [function new]
+  loadReports [function new]
+  loadItem [function new]
+
+unlinked requests:
+  GET (runtime URL) in loadFrom: URL built at runtime
+  GET /api/reports in loadReports: no matching route
+  GET /api/items/5 in loadItem: 2 routes match equally

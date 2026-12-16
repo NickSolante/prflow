@@ -160,6 +160,16 @@ pub struct Flow {
 }
 
 #[derive(Serialize)]
+pub struct UnlinkedRequest {
+    pub file: String,
+    pub line: usize,
+    pub method: String,
+    pub path: String,
+    pub reason: String,
+    pub symbol: String,
+}
+
+#[derive(Serialize)]
 pub struct OtherFile {
     pub path: String,
     pub status: Status,
@@ -201,6 +211,8 @@ pub struct Report {
     /// Test files that refer directly to one of the isolated changes.
     pub isolated_run_tests: Vec<String>,
     pub deleted: Vec<Deleted>,
+    /// Requests in changed code that did not link to a route handler.
+    pub unlinked_requests: Vec<UnlinkedRequest>,
     pub other_files: Vec<OtherFile>,
 }
 
@@ -526,6 +538,14 @@ pub fn markdown(r: &Report) -> String {
         let _ = writeln!(o, "## Changed tests\n\n| Symbol | Location | Change |\n|---|---|---|");
         for s in &r.tests {
             let _ = writeln!(o, "| `{}` | `{}` | {} ({}) |", s.name, location(s), s.status, delta(s.added, s.removed));
+        }
+        o.push('\n');
+    }
+    if !r.unlinked_requests.is_empty() {
+        let _ = writeln!(o, "## Requests not linked\n\n| Request | In | Reason |\n|---|---|---|");
+        for u in &r.unlinked_requests {
+            let req = if u.path.is_empty() { format!("{} (runtime URL)", u.method) } else { format!("{} {}", u.method, u.path) };
+            let _ = writeln!(o, "| `{req}` | `{}` (`{}:{}`) | {} |", u.symbol, u.file, u.line, u.reason);
         }
         o.push('\n');
     }

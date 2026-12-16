@@ -390,6 +390,22 @@ If the index was built in a subdirectory, pass --scip-root."
         url: cli.ticket_url.as_ref().map(|t| t.replace("{key}", &key)),
         key,
     });
+    let mut unlinked: Vec<report::UnlinkedRequest> = ws
+        .unlinked
+        .clone()
+        .into_iter()
+        .filter(|u| changed.contains(&u.def))
+        .map(|u| report::UnlinkedRequest {
+            file: ws.path(u.def).to_string(),
+            line: u.row + 1,
+            method: u.method,
+            path: u.path,
+            reason: u.reason,
+            symbol: graph::display_name(&ws, u.def),
+        })
+        .collect();
+    unlinked.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+    unlinked.dedup_by(|a, b| (&a.file, a.line, &a.method, &a.path) == (&b.file, b.line, &b.method, &b.path));
     let rep = Report {
         branch,
         ticket,
@@ -412,6 +428,7 @@ If the index was built in a subdirectory, pass --scip-root."
         tests: test_syms,
         isolated_run_tests,
         deleted,
+        unlinked_requests: unlinked,
         other_files: other,
     };
 

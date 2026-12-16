@@ -116,6 +116,14 @@ fn digest(report: &Value) -> String {
             let _ = writeln!(o, "  {} [{}] {note}", text(&d["name"]), text(&d["kind"]));
         }
     }
+    let unlinked = report["unlinked_requests"].as_array().unwrap();
+    if !unlinked.is_empty() {
+        let _ = writeln!(o, "\nunlinked requests:");
+        for u in unlinked {
+            let path = if text(&u["path"]).is_empty() { "(runtime URL)" } else { text(&u["path"]) };
+            let _ = writeln!(o, "  {} {path} in {}: {}", text(&u["method"]), text(&u["symbol"]), text(&u["reason"]));
+        }
+    }
     let other = report["other_files"].as_array().unwrap();
     if !other.is_empty() {
         let _ = writeln!(o, "\nother files:");

@@ -335,6 +335,18 @@ pub struct Workspace {
     listeners: HashMap<(&'static str, String), Vec<DefId>>,
     /// Entity classes by the table they map to.
     tables: HashMap<String, Vec<DefId>>,
+    /// Requests that matched no single route, recorded as their definition's edges are computed.
+    pub unlinked: Vec<UnlinkedRequest>,
+}
+
+/// An HTTP request that did not link to a route handler, and why.
+#[derive(Clone)]
+pub struct UnlinkedRequest {
+    pub def: DefId,
+    pub row: usize,
+    pub method: String,
+    pub path: String,
+    pub reason: String,
 }
 
 /// Path segments with parameters and interpolations as `*`. Scheme, host and query are dropped.
@@ -390,6 +402,7 @@ impl Workspace {
             seed: Vec::new(),
             scan_all: false,
             edge_cache: HashMap::new(),
+            unlinked: Vec::new(),
             used_names: false,
             sampled: HashSet::new(),
             route_only: HashSet::new(),
@@ -907,10 +920,22 @@ impl Workspace {
             // Several routes of one handler (GET and POST on one path, stacked decorators) are not a tie.
             let mut seen = HashSet::new();
             best.retain(|b| seen.insert(b.1));
-            if let [(_, handler, label)] = best.as_slice() {
-                if *handler != id {
-                    edges.push(Edge { to: *handler, call: true, byte: c.byte, line: c.row as usize + 1, ctx: Vec::new(), via: Some(label.clone()) });
+            let reason = if c.path.is_empty() {
+                Some("URL built at runtime".to_string())
+            } else {
+                match best.as_slice() {
+                    [] => Some("no matching route".to_string()),
+                    [(_, handler, label)] => {
+                        if *handler != id {
+                            edges.push(Edge { to: *handler, call: true, byte: c.byte, line: c.row as usize + 1, ctx: Vec::new(), via: Some(label.clone()) });
+                        }
+                        None
+                    }
+                    many => Some(format!("{} routes match equally", many.len())),
                 }
+            };
+            if let Some(reason) = reason {
+                self.unlinked.push(UnlinkedRequest { def: id, row: c.row as usize, method: c.method.clone(), path: c.path.clone(), reason });
             }
         }
         // Emitting a named event, adding a named job or sending a named message reaches every

@@ -8,3 +8,15 @@ export async function loadUsers() {
 export function inviteUser(id: number) {
   return client.post(`/api/users/${id}/invite`, { notify: true });
 }
+
+export function loadFrom(url: string) {
+  return fetch(url);
+}
+
+export function loadReports() {
+  return fetch('/api/reports');
+}
+
+export function loadItem() {
+  return fetch('/api/items/5');
+}
