@@ -117,7 +117,7 @@ Each symbol can carry flags. These are leads worked out from the structure of th
 - **No test refers to it.** Code outside the PR uses the symbol, but no test does.
 - **Removed.** The symbol was deleted. If something with the same name was added elsewhere, it is marked as moved. If its name still appears in the repository, it is marked "possibly still referenced".
 
-The HTML report is a single page. Click any symbol to see its code with the changed lines highlighted. Removed lines appear in red, and links lead to the other symbols in the flow. Tick boxes track what you have reviewed. Use `j` and `k` to move, `n` to go to the next unreviewed symbol and `x` to tick. Line numbers open the file in your editor.
+The HTML report is a single page. Click any symbol to see its code with the changed lines highlighted. Removed lines appear in red, and links lead to the other symbols in the flow. Tick boxes track what you have reviewed. Use `j` and `k` to move, `n` to go to the next unreviewed symbol and `x` to tick. Line numbers open the file in your editor. Each flow folds away under its heading, and **Full window** opens a diagram across the whole window, shrunk to fit.
 
 ## How links are found
 

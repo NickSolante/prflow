@@ -41,6 +41,8 @@ The first run asks you to sign in to GitHub through VS Code. The extension fetch
 - **Commits** in the top bar shows one commit at a time against its parent. Links in that view are matched by name.
 - **Ticket.** An issue key in the branch name or the pull request title, such as `ABC-123`, is shown in the header as a link. Where it links to is worked out from, in order: the `prflow.ticketUrl` setting, the repository's GitHub autolinks, and a tracker link found in the pull request description or recent commit messages (remembered for next time). If none of those gives an answer the key is shown without a link.
 - **Dependencies** can be drawn as the whole flow, around the selected symbol, or as one box per file. Clicking a file box shows that file's symbols and what touches them.
+- **Full window** beside a diagram's tabs opens it across the whole window, shrunk to fit, with **Actual size** to see it full size. Selecting a box or arrow there closes it and shows the code.
+- **Fold a flow** by clicking its heading.
 
 ## Exact links
 
