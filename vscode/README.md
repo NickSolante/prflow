@@ -47,6 +47,7 @@ The first run asks you to sign in to GitHub through VS Code. The extension fetch
 When you are on the pull request's branch (or you run it on the current branch), the extension analyses your files on disk and asks the editor's language server where each relevant identifier is defined and what refers to each changed symbol, and gives the answers to prflow. Links are then exact, with no index to build. The report header says "resolved by the editor's language server".
 
 - It covers languages that have a language server running in VS Code. TypeScript and JavaScript are built in.
+- A call through an interface or abstract method also links to its implementations (up to six), found by the language server.
 - Unsaved edits are seen by the language server but not by prflow, so save first.
 - Lookups stop after `prflow.lookupBudgetSeconds` (default 20); anything not answered by then is left unlinked.
 - For a pull request you have not checked out, references are matched by name, or by a SCIP index if `prflow.scipIndex` is set.

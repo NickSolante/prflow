@@ -523,6 +523,8 @@ struct Queries {
     refs: Vec<QueryPos>,
     /// Symbol names to find all references of.
     defs: Vec<QueryPos>,
+    /// Member calls among `refs`: also find the implementations of what they resolve to.
+    impls: Vec<QueryPos>,
 }
 
 /// What an editor needs to answer for prflow to link this change exactly.
@@ -545,12 +547,16 @@ fn queries(ws: &Workspace, changes: &HashMap<DefId, Change>, root: &std::path::P
     ids.sort();
     let mut refs = Vec::new();
     let mut defs = Vec::new();
+    let mut impls = Vec::new();
     for id in ids {
         let file = &ws.files[id.0 as usize];
         let mut seen: HashSet<(&str, bool, bool)> = HashSet::new();
         for r in file.refs.iter().filter(|r| r.def == id.1 as usize && wanted.contains(r.name.as_str())) {
             if seen.insert((r.name.as_str(), r.member, r.scoped)) {
                 refs.push(QueryPos { file: file.path.clone(), line: r.row, col: r.cols[1] });
+                if r.call && r.member && !r.self_recv {
+                    impls.push(QueryPos { file: file.path.clone(), line: r.row, col: r.cols[1] });
+                }
             }
         }
         if !changes[&id].new && named(&id) {
@@ -559,7 +565,7 @@ fn queries(ws: &Workspace, changes: &HashMap<DefId, Change>, root: &std::path::P
             }
         }
     }
-    Queries { root: root.to_string_lossy().into_owned(), refs, defs }
+    Queries { root: root.to_string_lossy().into_owned(), refs, defs, impls }
 }
 
 /// First issue key in a branch name: capital letters, a dash, digits (ABC-123).

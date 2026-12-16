@@ -165,7 +165,7 @@ prflow --base origin/main --emit-queries > queries.json   # positions to resolve
 prflow --base origin/main --links links.json
 ```
 
-`queries.json` lists `refs` (identifiers to find the definition of) and `defs` (symbol names to find all references of), each as `file`, 0-based `line` and UTF-16 `col`. `links.json` answers with `definitions` (`file`, `line`, `col`, `to_file`, `to_line`, `to_col`) and `references` (`file`, `line`, `col`, `uses: [{file, line, col}]`). Only identifiers that could link changed code are listed, so the number of lookups stays small. With `--links`, name matching is not used at all.
+`queries.json` lists `refs` (identifiers to find the definition of), `defs` (symbol names to find all references of) and `impls` (the member calls among `refs`, whose targets may have implementations), each as `file`, 0-based `line` and UTF-16 `col`. `links.json` answers with `definitions` (`file`, `line`, `col`, `to_file`, `to_line`, `to_col`), `references` (`file`, `line`, `col`, `uses: [{file, line, col}]`) and `implementations` (`file`, `line`, `col` of a definition, `impls: [{file, line, col}]` where it is implemented). Only identifiers that could link changed code are listed, so the number of lookups stays small. With `--links`, name matching is not used at all.
 
 ### Manual
 
@@ -236,8 +236,8 @@ Besides unit tests, `tests/fixtures` holds small before-and-after projects in Ty
 
 - The sequence diagram is static: it shows calls that can happen, in source order, not a recorded run.
 - Name matching drops a link when a name is ambiguous, so it errs towards missing links rather than wrong ones. Method calls are matched only when the calling file mentions the owning type.
-- Calls through events, queues, callbacks passed as values, reflection or string lookups are not references and do not link. Neither do calls across a process boundary such as frontend to backend.
-- With SCIP, a call through an interface links to the interface, not its implementations.
+- Calls through events, queues, callbacks passed as values, reflection or string lookups are not references and do not link. Across a process boundary only requests with a literal path to NestJS-style routes are linked (see above); other frontend to backend calls are not.
+- With SCIP or editor links, a call through an interface links to the interface and up to six implementations; name matching links neither.
 - Mentions of a removed symbol are found by name, not resolved, and import statements are not searched. A removed symbol that shares its name with a surviving one is not checked.
 - Unchanged callers are capped at 400 candidate definitions per symbol, so a very widely used name can be under-counted.
 - Untracked files are not part of `git diff`; `git add -N` them first.

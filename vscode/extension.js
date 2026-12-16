@@ -215,6 +215,9 @@ async function editorLinks(root, base, patient = false, exact = false) {
   };
 
   const definitions = [];
+  // Definitions reached from a member call: candidates for "who implements this".
+  const implCalls = new Set((queries.impls || []).map(q => `${q.file}:${q.line}:${q.col}`));
+  const implTargets = new Map();
   let asked = 0;
   // A few at a time: the language server answers in order anyway, and this keeps it responsive.
   const lookupDefinition = async q => {
@@ -228,6 +231,9 @@ async function editorLinks(root, base, patient = false, exact = false) {
       const file = target && rel(target);
       if (file && range) {
         definitions.push({ file: q.file, line: q.line, col: q.col, to_file: file, to_line: range.start.line, to_col: range.start.character });
+        if (implCalls.has(`${q.file}:${q.line}:${q.col}`)) {
+          implTargets.set(`${file}:${range.start.line}:${range.start.character}`, { file, line: range.start.line, col: range.start.character });
+        }
         return;
       }
     }
@@ -270,10 +276,38 @@ async function editorLinks(root, base, patient = false, exact = false) {
       references.push({ file: q.file, line: q.line, col: q.col, uses });
     }
   });
-  const total = queries.refs.length + queries.defs.length;
+  const implementations = [];
+  const targets = [...implTargets.values()];
+  const lookupImplementations = async t => {
+    if (Date.now() > deadline) return;
+    const uri = await open(t.file);
+    if (!uri) return;
+    asked++;
+    const found = (await vscode.commands.executeCommand('vscode.executeImplementationProvider', uri, new vscode.Position(t.line, t.col))) || [];
+    const seen = new Set();
+    const impls = [];
+    for (const loc of found) {
+      const target = loc.targetUri || loc.uri;
+      const range = loc.targetSelectionRange || loc.targetRange || loc.range;
+      const file = target && rel(target);
+      if (!file || !range) continue;
+      const at = { file, line: range.start.line, col: range.start.character };
+      const key = `${file}:${at.line}:${at.col}`;
+      if (key === `${t.file}:${t.line}:${t.col}` || seen.has(key)) continue;
+      seen.add(key);
+      impls.push(at);
+    }
+    if (impls.length) implementations.push({ file: t.file, line: t.line, col: t.col, impls });
+  };
+  await timed(`editor: ${targets.length} implementation lookups`, async () => {
+    for (let i = 0; i < targets.length; i += 8) {
+      await Promise.all(targets.slice(i, i + 8).map(t => lookupImplementations(t).catch(() => {})));
+    }
+  });
+  const total = queries.refs.length + queries.defs.length + targets.length;
   if (log && asked < total) log.appendLine(`editor: stopped after ${budgetMs / 1000} s with ${asked} of ${total} lookups done; the rest are left unlinked`);
   const file = path.join(os.tmpdir(), `prflow-links-${process.pid}-${Date.now()}.json`);
-  fs.writeFileSync(file, JSON.stringify({ definitions, references }));
+  fs.writeFileSync(file, JSON.stringify({ definitions, references, implementations }));
   return file;
 }
 

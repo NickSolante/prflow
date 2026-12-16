@@ -62,6 +62,14 @@ pub struct RefLink {
     pub uses: Vec<Pos>,
 }
 
+/// "The symbol defined at `at` is implemented at each of `impls`."
+#[derive(Deserialize)]
+pub struct ImplLink {
+    #[serde(flatten)]
+    pub at: Pos,
+    pub impls: Vec<Pos>,
+}
+
 /// Reference answers supplied from outside, for example by an editor's language server.
 #[derive(Deserialize, Default)]
 pub struct Links {
@@ -69,6 +77,8 @@ pub struct Links {
     pub definitions: Vec<DefLink>,
     #[serde(default)]
     pub references: Vec<RefLink>,
+    #[serde(default)]
+    pub implementations: Vec<ImplLink>,
 }
 
 pub struct ScipIndex {
@@ -80,6 +90,8 @@ pub struct ScipIndex {
     doc_paths: Vec<String>,
     /// global symbol id -> (doc index, row, column)
     defs: HashMap<u32, (u32, u32, u32)>,
+    /// symbol id -> symbols that implement it
+    impls: HashMap<u32, Vec<u32>>,
 }
 
 impl ScipIndex {
@@ -91,6 +103,7 @@ impl ScipIndex {
             docs: HashMap::new(),
             doc_paths: Vec::new(),
             defs: HashMap::new(),
+            impls: HashMap::new(),
         };
         for file in files {
             let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
@@ -139,6 +152,16 @@ impl ScipIndex {
                     }
                 }
                 idx.docs.insert(path, sd);
+                for info in &doc.symbols {
+                    for rel in info.relationships.iter().filter(|r| r.is_implementation) {
+                        let this = idx.intern(&info.symbol);
+                        let iface = idx.intern(&rel.symbol);
+                        let v = idx.impls.entry(iface).or_default();
+                        if iface != this && !v.contains(&this) {
+                            v.push(this);
+                        }
+                    }
+                }
             }
         }
         Ok(idx)
@@ -153,6 +176,7 @@ impl ScipIndex {
             docs: HashMap::new(),
             doc_paths: Vec::new(),
             defs: HashMap::new(),
+            impls: HashMap::new(),
         };
         let add = |idx: &mut ScipIndex, at: &Pos, to: (&str, u32, u32)| {
             for path in [at.file.as_str(), to.0] {
@@ -161,13 +185,7 @@ impl ScipIndex {
                     idx.docs.insert(path.to_string(), ScipDoc { occ: HashMap::new(), local_defs: HashMap::new() });
                 }
             }
-            let next = idx.interner.len() as u32;
-            let sym = *idx.interner.entry(format!("{}:{}:{}", to.0, to.1, to.2)).or_insert(next);
-            if sym == next {
-                idx.local.push(false);
-                let doc = idx.doc_paths.iter().position(|p| p == to.0).unwrap_or(0) as u32;
-                idx.defs.insert(sym, (doc, to.1, to.2));
-            }
+            let sym = idx.def_symbol(to.0, to.1, to.2);
             if (at.file.as_str(), at.line, at.col) != to {
                 if let Some(doc) = idx.docs.get_mut(&at.file) {
                     doc.occ.insert((at.line, at.col), (sym, false));
@@ -182,7 +200,46 @@ impl ScipIndex {
                 add(&mut idx, u, (&r.at.file, r.at.line, r.at.col));
             }
         }
+        for il in &links.implementations {
+            let key = idx.def_symbol(&il.at.file, il.at.line, il.at.col);
+            for p in &il.impls {
+                if (p.file.as_str(), p.line, p.col) == (il.at.file.as_str(), il.at.line, il.at.col) {
+                    continue;
+                }
+                let imp = idx.def_symbol(&p.file, p.line, p.col);
+                let v = idx.impls.entry(key).or_default();
+                if !v.contains(&imp) {
+                    v.push(imp);
+                }
+            }
+        }
         idx
+    }
+
+    /// Symbol id for a string, interned; keeps `local` in step.
+    fn intern(&mut self, name: &str) -> u32 {
+        let next = self.interner.len() as u32;
+        let sym = *self.interner.entry(name.to_string()).or_insert(next);
+        if sym == next {
+            self.local.push(name.starts_with("local "));
+        }
+        sym
+    }
+
+    /// Symbol for a definition position (supplied links), registering its document and location.
+    fn def_symbol(&mut self, file: &str, line: u32, col: u32) -> u32 {
+        if !self.docs.contains_key(file) {
+            self.doc_paths.push(file.to_string());
+            self.docs.insert(file.to_string(), ScipDoc { occ: HashMap::new(), local_defs: HashMap::new() });
+        }
+        let next = self.interner.len() as u32;
+        let sym = *self.interner.entry(format!("{file}:{line}:{col}")).or_insert(next);
+        if sym == next {
+            self.local.push(false);
+            let doc = self.doc_paths.iter().position(|p| p == file).unwrap_or(0) as u32;
+            self.defs.insert(sym, (doc, line, col));
+        }
+        sym
     }
 
     pub fn is_exclusive(&self) -> bool {
@@ -197,8 +254,15 @@ impl ScipIndex {
         self.docs.len()
     }
 
-    /// Definition location (path, row, column) of the symbol referenced at a position.
-    fn target(&self, path: &str, row: u32, cols: [u32; 3]) -> Option<(String, u32, u32)> {
+    /// Definition location (path, row, column) of a global symbol.
+    fn loc(&self, sym: u32) -> Option<(String, u32, u32)> {
+        let &(d, r, c) = self.defs.get(&sym)?;
+        Some((self.doc_paths[d as usize].clone(), r, c))
+    }
+
+    /// Definition location (path, row, column) of the symbol referenced at a position,
+    /// plus the locations of its implementations.
+    fn target(&self, path: &str, row: u32, cols: [u32; 3]) -> Option<Target> {
         let doc = self.docs.get(path)?;
         // Column encoding differs between indexers: try UTF-16, bytes, then code points.
         let &(sym, is_def) = [cols[1], cols[0], cols[2]].iter().find_map(|&c| doc.occ.get(&(row, c)))?;
@@ -207,11 +271,18 @@ impl ScipIndex {
         }
         if self.local[sym as usize] {
             let &(r, c) = doc.local_defs.get(&sym)?;
-            return Some((path.to_string(), r, c));
+            return Some(Target { primary: (path.to_string(), r, c), impls: Vec::new() });
         }
-        let &(d, r, c) = self.defs.get(&sym)?;
-        Some((self.doc_paths[d as usize].clone(), r, c))
+        let primary = self.loc(sym)?;
+        let impls = self.impls.get(&sym).map(|v| v.iter().filter_map(|&i| self.loc(i)).collect()).unwrap_or_default();
+        Some(Target { primary, impls })
     }
+}
+
+/// A resolved reference: where it is defined and where that is implemented.
+struct Target {
+    primary: (String, u32, u32),
+    impls: Vec<(String, u32, u32)>,
 }
 
 /// Name a file is imported by: its stem, or its directory for index / mod / __init__ files.
@@ -418,23 +489,44 @@ impl Workspace {
         }
     }
 
-    fn resolve_scip(&mut self, f: u32, r: &Ref) -> Option<DefId> {
-        let scip = self.scip.as_ref()?;
+    /// The definition a reference points at, then up to six implementations of it.
+    fn resolve_scip(&mut self, f: u32, r: &Ref) -> Vec<DefId> {
+        let Some(scip) = self.scip.as_ref() else { return Vec::new() };
         let file = &self.files[f as usize];
-        let (path, row, col) = scip.target(&file.path, r.row, r.cols).or_else(|| {
+        let found = scip.target(&file.path, r.row, r.cols).or_else(|| {
             if !self.sampled.contains(&(f, r.def as u32)) {
                 return None;
             }
             let rep = representative(file, r);
             scip.target(&file.path, rep.row, rep.cols)
-        })?;
-        let tf = self.load(&path)?;
-        let file = &self.files[tf as usize];
-        let exact = file
-            .defs
-            .iter()
-            .position(|d| d.name_pos.is_some_and(|(drow, dcols)| drow == row && dcols.contains(&col)));
-        exact.or_else(|| file.def_at_line(row as usize + 1)).map(|i| (tf, i as u32))
+        });
+        let Some(t) = found else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut locs = vec![t.primary];
+        // Only a call runs an implementation; a type mention of the interface stays on the interface.
+        if r.call {
+            locs.extend(t.impls.into_iter().take(6));
+        }
+        for (n, (path, row, col)) in locs.into_iter().enumerate() {
+            let Some(tf) = self.load(&path) else {
+                if n == 0 {
+                    return Vec::new();
+                }
+                continue;
+            };
+            let file = &self.files[tf as usize];
+            let exact = file
+                .defs
+                .iter()
+                .position(|d| d.name_pos.is_some_and(|(drow, dcols)| drow == row && dcols.contains(&col)));
+            match exact.or_else(|| file.def_at_line(row as usize + 1)) {
+                Some(i) if !out.contains(&(tf, i as u32)) => out.push((tf, i as u32)),
+                Some(_) => {}
+                None if n == 0 => return Vec::new(),
+                None => {}
+            }
+        }
+        out
     }
 
     fn resolve_name(&mut self, f: u32, r: &Ref) -> Vec<DefId> {
@@ -632,15 +724,23 @@ impl Workspace {
         let covered = self.scip.as_ref().is_some_and(|s| s.covers(&file.path));
         let mut edges = Vec::new();
         for r in refs {
-            let targets: Vec<DefId> = if covered {
-                self.resolve_scip(id.0, &r).into_iter().collect()
-            } else {
-                self.resolve_name(id.0, &r)
-            };
-            for to in targets {
-                if to != id {
-                    edges.push(Edge { to, call: r.call, byte: r.byte, line: r.row as usize + 1, ctx: r.ctx.clone(), via: None });
+            let targets: Vec<DefId> = if covered { self.resolve_scip(id.0, &r) } else { self.resolve_name(id.0, &r) };
+            let primary = targets.first().copied();
+            for (n, &to) in targets.iter().enumerate() {
+                if to == id {
+                    continue;
                 }
+                let via = match primary {
+                    Some(p) if covered && n > 0 => {
+                        let d = self.def(p);
+                        Some(match &d.container {
+                            Some(c) => format!("through {c}.{}", d.name),
+                            None => format!("through {}", d.name),
+                        })
+                    }
+                    _ => None,
+                };
+                edges.push(Edge { to, call: r.call, byte: r.byte, line: r.row as usize + 1, ctx: r.ctx.clone(), via });
             }
         }
         // A request whose method and path match a route in this repository calls its handler.
@@ -713,5 +813,55 @@ impl Workspace {
         let rc = Rc::new(edges);
         self.edge_cache.insert(id, rc.clone());
         rc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scip::types::{Document, Index, Occurrence, Relationship, SymbolInformation};
+
+    fn pos(file: &str, line: u32, col: u32) -> Pos {
+        Pos { file: file.into(), line, col }
+    }
+
+    #[test]
+    fn links_report_implementations() {
+        let links = Links {
+            definitions: vec![DefLink { at: pos("a.ts", 3, 4), to_file: "i.ts".into(), to_line: 1, to_col: 2 }],
+            references: vec![],
+            implementations: vec![ImplLink { at: pos("i.ts", 1, 2), impls: vec![pos("c.ts", 5, 6), pos("i.ts", 1, 2)] }],
+        };
+        let idx = ScipIndex::from_links(links);
+        let t = idx.target("a.ts", 3, [4, 4, 4]).unwrap();
+        assert_eq!(t.primary, ("i.ts".to_string(), 1, 2));
+        assert_eq!(t.impls, vec![("c.ts".to_string(), 5, 6)]);
+    }
+
+    fn occ(sym: &str, row: i32, col: i32, role: i32) -> Occurrence {
+        Occurrence { range: vec![row, col, col + 3], symbol: sym.into(), symbol_roles: role, ..Default::default() }
+    }
+
+    #[test]
+    fn scip_relationships_report_implementations() {
+        let mut iface = Document { relative_path: "i.ts".into(), ..Default::default() };
+        iface.occurrences.push(occ("pkg I#run().", 1, 2, 1));
+        let mut imp = Document { relative_path: "c.ts".into(), ..Default::default() };
+        imp.occurrences.push(occ("pkg C#run().", 5, 6, 1));
+        imp.symbols.push(SymbolInformation {
+            symbol: "pkg C#run().".into(),
+            relationships: vec![Relationship { symbol: "pkg I#run().".into(), is_implementation: true, ..Default::default() }],
+            ..Default::default()
+        });
+        let mut user = Document { relative_path: "a.ts".into(), ..Default::default() };
+        user.occurrences.push(occ("pkg I#run().", 3, 4, 0));
+        let index = Index { documents: vec![iface, imp, user], ..Default::default() };
+        let path = std::env::temp_dir().join(format!("prflow-impl-test-{}.scip", std::process::id()));
+        std::fs::write(&path, index.write_to_bytes().unwrap()).unwrap();
+        let idx = ScipIndex::load(&[path.clone()], Path::new("/nonexistent"), None).unwrap();
+        std::fs::remove_file(&path).ok();
+        let t = idx.target("a.ts", 3, [4, 4, 4]).unwrap();
+        assert_eq!(t.primary, ("i.ts".to_string(), 1, 2));
+        assert_eq!(t.impls, vec![("c.ts".to_string(), 5, 6)]);
     }
 }

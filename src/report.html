@@ -820,7 +820,7 @@ function select(key, focusLine) {
   const calls = {}, rel = h('div', { class: 'rel' });
   const lineList = ls => (ls.length === 1 ? 'line ' : 'lines ') + ls.join(', ');
   const relation = (e, incoming) => {
-    const kind = !e.via ? (e.call ? 'call' : 'use') : /^(GET|POST|PUT|PATCH|DELETE) /.test(e.via) ? 'http' : e.via.startsWith('table ') ? 'table' : 'signal';
+    const kind = !e.via || e.via.startsWith('through ') ? (e.call ? 'call' : 'use') : /^(GET|POST|PUT|PATCH|DELETE) /.test(e.via) ? 'http' : e.via.startsWith('table ') ? 'table' : 'signal';
     return { call: ['Calls', 'Called by'], use: ['Uses', 'Used by'], http: ['Requests', 'Requested by'], signal: ['Triggers', 'Triggered by'], table: ['Changes the table of', 'Table changed by'] }[kind][incoming ? 1 : 0];
   };
   if (flow) {

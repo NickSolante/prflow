@@ -311,6 +311,8 @@ impl Seq<'_> {
             }
             let to = self.participant(e.to);
             let msg = mermaid_text(&match (&e.via, (self.status)(e.to)) {
+                // An implementation reached through an interface: name the method, then the interface.
+                (Some(through), _) if through.starts_with("through ") => format!("{} {through}", self.message(e.to)),
                 (Some(route), "unchanged") => route.clone(),
                 (Some(route), status) => format!("{route} [{status}]"),
                 _ => self.message(e.to),
