@@ -683,9 +683,19 @@ fn http_call(n: Node, src: &[u8]) -> Option<(String, String)> {
         }
         "identifier" if text(callee, src) == "fetch" => {
             let options = args.named_child(1).map(|o| text(o, src)).unwrap_or("");
-            let after = options.split("method").nth(1).unwrap_or("");
-            let verb: String = after.chars().skip_while(|c| !c.is_ascii_alphabetic()).take_while(|c| c.is_ascii_alphabetic()).collect();
-            if verb.is_empty() { "GET".to_string() } else { verb.to_uppercase() }
+            match options.split_once("method") {
+                None => "GET".to_string(),
+                // Only `method: 'POST'` names the method; `{ method }` or `method: m` decide it at runtime.
+                Some((_, after)) => {
+                    let value = after.trim_start().strip_prefix(':')?.trim_start();
+                    let verb: String = value.strip_prefix(['\'', '"', '`'])?.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+                    let verb = verb.to_uppercase();
+                    if !HTTP_VERBS.contains(&verb.to_lowercase().as_str()) {
+                        return None;
+                    }
+                    verb
+                }
+            }
         }
         _ => return None,
     };
@@ -1780,6 +1790,7 @@ export class UsersController {
 }
 export const Card = () => <div className={styles.tile}>{api.post(`/api/users/${id}/invite`, {})}</div>;
 export async function load() { return fetch('/users/bulk', { method: 'POST' }); }
+export async function send(method: string) { return fetch('/users/bulk', { method, credentials: 'include' }); }
 "#;
         let f = parse("x.tsx", Lang::Tsx, src).unwrap();
         let routes: Vec<_> = f.routes.iter().map(|r| format!("{} {}", r.method, r.path)).collect();
