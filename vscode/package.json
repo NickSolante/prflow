@@ -2,7 +2,7 @@
   "name": "prflow",
   "displayName": "PR Flow",
   "description": "See how the changes in a pull request connect: reading order, dependency graph and call sequence.",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "publisher": "local",
   "license": "Apache-2.0",
   "engines": {
