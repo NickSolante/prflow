@@ -1,0 +1,187 @@
+{
+  "name": "prflow",
+  "displayName": "PR Flow",
+  "description": "See how the changes in a pull request connect: reading order, dependency graph and call sequence.",
+  "version": "0.11.0",
+  "publisher": "local",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "prflow.reviewPr",
+        "title": "PR Flow: Show flow for a PR awaiting my review",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "prflow.currentBranch",
+        "title": "PR Flow: Show flow for the current branch",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "prflow.refresh",
+        "title": "PR Flow: Refresh pull requests",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "prflow.toggleAll",
+        "title": "PR Flow: Switch between my pull requests and all open",
+        "icon": "$(list-filter)"
+      },
+      {
+        "command": "prflow.signIn",
+        "title": "PR Flow: Sign in to GitHub"
+      },
+      {
+        "command": "prflow.openPr",
+        "title": "PR Flow: Show flow for this pull request"
+      },
+      {
+        "command": "prflow.showSymbol",
+        "title": "Show in PR Flow"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "prflow.reviewPr",
+          "group": "navigation@100"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "prflow.toggleAll",
+          "when": "view == prflow.prs",
+          "group": "navigation@1"
+        },
+        {
+          "command": "prflow.currentBranch",
+          "when": "view == prflow.prs",
+          "group": "navigation@2"
+        },
+        {
+          "command": "prflow.refresh",
+          "when": "view == prflow.prs",
+          "group": "navigation@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "prflow.openPr",
+          "when": "false"
+        },
+        {
+          "command": "prflow.showSymbol",
+          "when": "prflow.hasReport"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "prflow.showSymbol",
+          "when": "prflow.hasReport && resourceScheme == file",
+          "group": "navigation@9"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PR Flow",
+      "properties": {
+        "prflow.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the prflow binary. Leave empty to use the copy bundled with the extension, then ~/.cargo/bin/prflow, then the PATH."
+        },
+        "prflow.hops": {
+          "type": "integer",
+          "default": 1,
+          "minimum": 0,
+          "description": "How many unchanged symbols may sit between two changed ones and still link them."
+        },
+        "prflow.scipIndex": {
+          "type": "string",
+          "default": "",
+          "description": "Used when the editor cannot answer (a pull request you have not checked out). Set to \"auto\" to have prflow build and cache a SCIP index, which can be slow, or give a path to an existing index relative to the repository root. Empty means match by name."
+        },
+        "prflow.alwaysAskBase": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ask which branch to compare against before every run. When off (the default), the PR's own target is used and you can switch from the bar at the top of the report."
+        },
+        "prflow.exactReferences": {
+          "type": "boolean",
+          "default": true,
+          "description": "When the analysed code is the code you have checked out, ask the editor's language server where things are defined and used, for exact links. Turn off to always match by name."
+        },
+        "prflow.lookupBudgetSeconds": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "description": "Longest time to spend asking the language server before producing the report with what it has answered."
+        },
+        "prflow.ticketUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Link for the issue key found in the branch name or pull request title, with {key} where the key goes, for example https://yourcompany.atlassian.net/browse/{key}. Usually not needed: the extension works it out from the repository's GitHub autolinks, or from a tracker link in the pull request description or recent commit messages."
+        },
+        "prflow.testCommand": {
+          "type": "string",
+          "default": "",
+          "description": "Command that runs a set of test files, with {files} where the file paths go, run from the repository root. For example: pnpm exec jest {files}. Leave empty to work it out from each file's package.json (Jest, Vitest, Mocha), or use pytest, go test or cargo test by file type."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "prflow",
+          "title": "PR Flow",
+          "icon": "media/prflow.svg"
+        }
+      ]
+    },
+    "views": {
+      "prflow": [
+        {
+          "id": "prflow.prs",
+          "name": "Pull requests"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "prflow.prs",
+        "contents": "Sign in to GitHub to list the pull requests awaiting your review.\n[Sign in to GitHub](command:prflow.signIn)\n[Show flow for the current branch](command:prflow.currentBranch)",
+        "when": "prflow.state == signedOut"
+      },
+      {
+        "view": "prflow.prs",
+        "contents": "Nothing for you here: no pull request for the current branch, none awaiting your review, and none you have reviewed.\n[Show all open pull requests](command:prflow.toggleAll)\n[Show flow for the current branch](command:prflow.currentBranch)",
+        "when": "prflow.state == emptyMine"
+      },
+      {
+        "view": "prflow.prs",
+        "contents": "This repository has no open pull requests.\n[Show flow for the current branch](command:prflow.currentBranch)",
+        "when": "prflow.state == emptyAll"
+      },
+      {
+        "view": "prflow.prs",
+        "contents": "Open a folder whose origin remote is on GitHub.\n[Show flow for the current branch](command:prflow.currentBranch)",
+        "when": "prflow.state == noRepo"
+      }
+    ]
+  },
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NickSolante/prflow.git"
+  }
+}

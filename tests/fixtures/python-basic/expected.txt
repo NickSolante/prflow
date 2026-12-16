@@ -1,0 +1,21 @@
+links: names
+
+flow 1: price
+  1. price [function changed] signature: (cart) => (cart, tax=0) note: Signature changed
+  2. Cart.total [method changed]
+  3. Cart.rounded [method new]
+  price calls Cart.total at 17,18
+  Cart.total calls Cart.rounded at 9
+  sequence from price:
+      participant caller as Caller
+      participant p0 as cart.py
+      participant p1 as Cart
+      caller->>p0: price() [changed]
+      opt tax
+        p0->>p1: total() [changed]
+        p1->>p1: rounded() [new]
+      end
+      p0->>p1: total() [changed]
+
+isolated:
+  LIMIT [const changed]

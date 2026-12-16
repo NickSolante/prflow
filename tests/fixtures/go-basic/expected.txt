@@ -1,0 +1,18 @@
+links: names
+
+flow 1: Price
+  1. Price [function changed] signature: (c *Cart) -> int => (c *Cart, tax int) -> int note: Signature changed
+  2. Cart.Total [method changed]
+  3. clamp [function new]
+  4. Cart [struct changed]
+  Price calls Cart.Total at 24
+  Price uses Cart at 23
+  Cart.Total calls clamp at 13
+  Cart.Total uses Cart at 8
+  sequence from Price:
+      participant caller as Caller
+      participant p0 as cart.go
+      participant p1 as Cart
+      caller->>p0: Price() [changed]
+      p0->>p1: Total() [changed]
+      p1->>p0: clamp() [new]

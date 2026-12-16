@@ -1,0 +1,65 @@
+links: names
+
+flow 1: UsersController.createBulk
+  1. UsersController.createBulk [method new]
+  2. UsersService.createMany [method new]
+  3. UsersService.create [method changed] outside: UsersController.create
+  4. assertInvite [function new]
+  5. isValidInvite [function new]
+  6. normalise [function new]
+  7. VALID [const new]
+  8. CreateUserDto [interface changed] outside: UsersController.create, User, UsersRepository.save
+  9. Notifier.userCreated [method unchanged]
+  10. MailService.send [method changed] signature: (to: string, subject: string): void => (to: string, subject: string, invited = false): void note: Signature changed
+  11. renderSubject [function new]
+  12. UsersService.logSkipped [method new]
+  UsersController.createBulk calls UsersService.createMany at 16
+  UsersController.createBulk uses CreateUserDto at 15
+  UsersService.createMany calls UsersService.create at 28
+  UsersService.createMany uses CreateUserDto at 25
+  UsersService.create calls assertInvite at 15
+  UsersService.create uses CreateUserDto at 14
+  UsersService.create calls Notifier.userCreated at 18
+  UsersService.create calls UsersService.logSkipped at 20
+  assertInvite calls isValidInvite at 14
+  assertInvite uses CreateUserDto at 13
+  isValidInvite calls normalise at 6
+  isValidInvite uses VALID at 6
+  Notifier.userCreated calls MailService.send at 8
+  MailService.send calls renderSubject at 10
+  sequence from UsersController.createBulk:
+      participant caller as Caller
+      participant p0 as UsersController
+      participant p1 as UsersService
+      participant p2 as invites.ts
+      participant p3 as Notifier
+      participant p4 as MailService
+      participant p5 as mail.service.ts
+      caller->>p0: createBulk() [new]
+      p0->>p1: createMany() [new]
+      loop for (const dto of dtos)
+        p1->>p1: create() [changed]
+        p1->>p2: assertInvite() [new]
+        p2->>p2: isValidInvite() [new]
+        p2->>p2: normalise() [new]
+        alt (dto.inviteCode)
+          p1->>p3: userCreated()
+          p3->>p4: send() [changed]
+          p4->>p5: renderSubject() [new]
+        else
+          p1->>p1: logSkipped() [new]
+        end
+      end
+  test: src/users/users.service.spec.ts
+  run: src/users/users.service.spec.ts
+
+isolated:
+  HealthController.check [method changed]
+  slugify [function changed]
+
+removed:
+  legacy [function] no mentions
+
+other files:
+  README.md (not a supported source file)
+  src/utils/legacy.ts (deleted)

@@ -1,0 +1,49 @@
+# Example: post the prflow report as a comment on every pull request.
+# Copy to .github/workflows/prflow.yml and set PRFLOW_REPO to wherever you host prflow.
+name: PR flow
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  PRFLOW_REPO: https://github.com/NickSolante/prflow
+
+jobs:
+  flow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # prflow needs the merge base
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/prflow
+            ~/.cargo/registry
+          key: prflow-${{ runner.os }}
+
+      - name: Install prflow
+        run: command -v prflow || cargo install --git "$PRFLOW_REPO" --locked
+
+      - name: Generate report
+        run: |
+          prflow --base "origin/${{ github.base_ref }}" --head HEAD -o flow.md
+          # GitHub rejects comments over 65,536 characters.
+          if [ "$(wc -c < flow.md)" -gt 60000 ]; then
+            head -c 60000 flow.md > flow.cut && mv flow.cut flow.md
+            printf '\n\n_Report truncated. Run prflow locally for the full version._\n' >> flow.md
+          fi
+
+      - name: Post or update the comment
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: prflow
+          path: flow.md

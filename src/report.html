@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR flow</title>
+<style>
+/* Colours fall back to these outside VS Code; inside it, the editor's own theme wins where one exists. */
+:root{--bg0:#ffffff;--fg0:#1f2328;--addbar:#1a7f37;--delbar:#cf222e;--accent0:#0969da;--amber:#9a6700;
+ --tk:#8250df;--ts:#0a3069;--tc:#6e7781;--tn:#953800}
+:root[data-theme="dark"]{--bg0:#15181d;--fg0:#dfe3ea;--addbar:#3fb950;--delbar:#f85149;--accent0:#6cb6ff;--amber:#d29922;
+ --tk:#c297ff;--ts:#9ecbff;--tc:#7d8590;--tn:#f0a35e}
+:root{--bg:var(--vscode-editor-background,var(--bg0));--fg:var(--vscode-foreground,var(--fg0));
+ --accent:var(--vscode-textLink-foreground,var(--accent0));
+ --ui:var(--vscode-font-family,system-ui,-apple-system,"Segoe UI",sans-serif);
+ --code:var(--vscode-editor-font-family,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);
+ /* Surfaces are mixed from the theme's own background and text colour, so they sit right on any theme. */
+ --line:color-mix(in srgb,var(--fg) 15%,var(--bg));--panel:color-mix(in srgb,var(--fg) 5%,var(--bg));--hover:color-mix(in srgb,var(--fg) 8%,var(--bg));
+ --muted:color-mix(in srgb,var(--fg) 62%,var(--bg));--sel:color-mix(in srgb,var(--accent) 22%,var(--bg));
+ --add:color-mix(in srgb,var(--addbar) 17%,var(--bg));--del:color-mix(in srgb,var(--delbar) 17%,var(--bg))}
+*{box-sizing:border-box}
+body{font:14px/1.6 var(--ui);margin:0;padding:0;color:var(--fg);background:var(--bg)}
+.wrap{max-width:1720px;margin:0 auto;padding:1.75rem 1.75rem 4rem}
+.mono,code{font-family:var(--code)}
+code{font-size:.92em;background:var(--panel);padding:.15em .45em;border-radius:5px}
+.note{color:var(--muted)}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+
+/* Page header */
+h1{font-size:1.3rem;font-weight:600;line-height:1.3;margin:0 0 1rem;letter-spacing:-.01em}
+.range{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .6rem;margin:0 0 1.1rem}
+.range code{font-size:.9rem;padding:.3em .65em;word-break:break-all}
+.range .to{color:var(--muted)}
+.facts{display:flex;flex-wrap:wrap;gap:.35rem 1.75rem;margin:0 0 .9rem;padding:0;list-style:none}
+.facts b{font-weight:600;font-variant-numeric:tabular-nums}
+.how{display:flex;gap:.6rem;align-items:baseline;margin:0;color:var(--muted);max-width:68ch}
+.how::before{content:"";flex:none;width:.55rem;height:.55rem;border-radius:50%;background:var(--amber);transform:translateY(-.05rem)}
+.how.exact::before{background:var(--addbar)}
+
+/* Sections */
+h2{font-size:1.1rem;font-weight:600;line-height:1.35;margin:3rem 0 .35rem;padding-top:1.75rem;border-top:1px solid var(--line)}
+h2 code{font-size:.95em}
+h2+p{margin:.25rem 0 0;color:var(--muted)}
+h3{font-size:.9rem;font-weight:600;margin:2rem 0 .75rem}
+h3 .note{font-weight:400;margin-left:.35rem}
+p{margin:.75rem 0;max-width:78ch}
+
+/* Reading order: a numbered track, since the order is the point */
+ol.order{list-style:none;margin:0;padding:0;counter-reset:n}
+ol.order>li{counter-increment:n;position:relative;padding-left:2.6rem}
+ol.order>li::before{content:attr(data-n);position:absolute;left:0;top:.72rem;width:1.7rem;height:1.7rem;border-radius:50%;
+ display:grid;place-items:center;font:600 .74rem/1 var(--ui);font-variant-numeric:tabular-nums;background:var(--bg);border:1.5px solid var(--muted);color:var(--muted);z-index:1}
+ol.order>li::after{content:"";position:absolute;left:.85rem;top:0;bottom:0;width:1.5px;background:var(--line);transform:translateX(-50%)}
+ol.order>li:first-child::after{top:1rem}ol.order>li:last-child::after{bottom:calc(100% - 1rem)}
+ol.order>li.new::before{border-color:var(--addbar);color:var(--addbar)}
+ol.order>li.changed::before{border-color:var(--amber);color:var(--amber)}
+ol.order>li.unchanged::before{border-style:dashed}
+ol.order>li.done::before{background:var(--addbar);border-color:var(--addbar);color:var(--bg)}
+ul.plain{list-style:none;margin:.75rem 0 0;padding:0}
+
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.15rem 1rem;align-items:baseline;width:100%;padding:.6rem .8rem;border-radius:8px}
+.row:hover{background:var(--hover)}.row.sel{background:var(--sel)}
+.row .name{font:600 .93rem/1.45 var(--code);overflow-wrap:break-word}
+.row.ctx .name{font-weight:400;color:var(--muted)}
+.row .where{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.1rem 1rem;font-size:.8rem;line-height:1.5;color:var(--muted)}
+.row .where .file{font-family:var(--code);overflow-wrap:anywhere}
+.row .where .out{color:var(--amber)}
+.delta{font:.8rem/1.45 var(--code);font-variant-numeric:tabular-nums;white-space:nowrap}
+.delta .p{color:var(--addbar)}.delta .m{color:var(--delbar);margin-left:.5rem}
+.delta .z{color:var(--muted)}
+.delta .s{color:var(--muted);margin-right:.75rem;font-family:var(--ui)}
+
+table{border-collapse:collapse;width:100%;margin-top:.75rem}
+th,td{text-align:left;padding:.55rem .75rem .55rem 0;border-bottom:1px solid var(--line);vertical-align:top;font-size:.87rem;line-height:1.55}
+th{font-weight:600;color:var(--muted)}
+td.mono{font-size:.8rem;overflow-wrap:anywhere}
+.warn{color:var(--delbar);font-weight:600}
+
+.tabs{display:flex;flex-wrap:wrap;gap:.25rem;margin:1.5rem 0 1rem;border-bottom:1px solid var(--line)}
+.tabs button{padding:.5rem .9rem;margin-bottom:-1px;border-bottom:2px solid transparent;color:var(--muted);font-size:.88rem;border-radius:6px 6px 0 0}
+.tabs button:hover{color:var(--fg);background:var(--hover)}
+.tabs button[aria-selected="true"]{color:var(--fg);font-weight:600;border-bottom-color:var(--accent)}
+.view[hidden]{display:none}
+.view>.note{margin:0 0 .9rem;font-size:.84rem}
+.diagram{min-height:16rem;border:1px solid var(--line);border-radius:10px;padding:1.25rem;overflow-x:auto;text-align:center;background:var(--bg)}
+.diagram svg{max-width:none}
+.diagram .node,.diagram .messageText{cursor:pointer}
+.diagram .messageText:hover{text-decoration:underline}
+.empty{padding:1.75rem 1.25rem;color:var(--muted);line-height:1.6}
+
+/* Code panel */
+#code{border:1px solid var(--line);border-radius:10px;margin-top:2rem;background:var(--bg);overflow:hidden}
+#code header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.3rem 1rem;align-items:start;padding:1.1rem 1.25rem 1rem;border-bottom:1px solid var(--line)}
+#code header .title{font:600 1rem/1.4 var(--code);overflow-wrap:break-word}
+#code header .meta{grid-column:1;display:flex;flex-wrap:wrap;gap:.15rem 1rem;font-size:.82rem;line-height:1.55;color:var(--muted)}
+#code header .meta .file{font-family:var(--code);overflow-wrap:anywhere}
+#code header .open{grid-column:2;grid-row:1/3;align-self:center;white-space:nowrap;font-size:.82rem;border:1px solid var(--line);border-radius:6px;padding:.3rem .7rem}
+#code header .open:hover{background:var(--hover);text-decoration:none}
+.rel{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.45rem 1rem;align-items:baseline;padding:.95rem 1.25rem;border-bottom:1px solid var(--line);font-size:.84rem;line-height:1.5}
+.rel .k{color:var(--muted)}
+.rel .v{font-family:var(--code);overflow-wrap:anywhere}
+.rel button.v{color:var(--accent)}.rel button.v:hover{text-decoration:underline}
+.rel .l{color:var(--muted);font-variant-numeric:tabular-nums;text-align:right}
+.rel .sub{grid-column:1/-1;color:var(--muted);margin-top:.35rem}
+.src{overflow:auto;padding:.6rem 0}
+.src-in{display:inline-block;min-width:100%;font:var(--vscode-editor-font-size,12.5px)/1.7 var(--code)}
+.ln{display:flex;white-space:pre;border-left:3px solid transparent}
+.ln .n{flex:none;width:3.75rem;text-align:right;padding-right:1rem;color:var(--muted);user-select:none}
+.ln .t{flex:1;padding-right:1.25rem}
+.ln.add{background:var(--add);border-left-color:var(--addbar)}
+.ln.del{background:var(--del);border-left-color:var(--delbar)}.ln.del .n{color:var(--delbar)}
+.ln.focus{outline:2px solid var(--accent);outline-offset:-2px}
+.ln .cm{flex:none;width:1.3rem;margin-right:.25rem;text-align:center;border-radius:4px;color:var(--bg);background:var(--accent);font:700 .8rem/1.55 var(--ui);visibility:hidden}
+.ln:hover .cm,.ln .cm:focus-visible{visibility:visible}.ln .cm:hover{text-decoration:none}
+.ln .cm.off{background:none;pointer-events:none}
+.ln.picked{box-shadow:inset 3px 0 0 var(--accent);background-image:linear-gradient(color-mix(in srgb,var(--accent) 14%,transparent),color-mix(in srgb,var(--accent) 14%,transparent))}
+.cbox{padding:.6rem 1rem .75rem 4.1rem;background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line);white-space:normal;font:.84rem/1.5 var(--ui)}
+.cbox textarea{display:block;width:100%;max-width:44rem;min-height:4.5rem;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.5rem .6rem;resize:vertical}
+.cbox .acts{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .9rem;margin-top:.5rem;color:var(--muted)}
+.cbox button{border:1px solid var(--line);border-radius:6px;padding:.25rem .8rem;background:var(--bg)}
+.cbox button.go2{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+.cbox button:disabled{opacity:.6;cursor:default}
+.cbox .err{color:var(--delbar)}
+.cbox.done{color:var(--muted)}.cbox.done p{margin:0 0 .3rem;color:var(--fg);white-space:pre-wrap;max-width:44rem}
+.cbox .cmt{margin:0 0 .6rem;max-width:44rem}.cbox .cmt p{margin:.15rem 0 0;white-space:pre-wrap;color:var(--fg)}
+.cbox .who{font-weight:600;color:var(--fg)}
+.cbox.pending{border-left:3px solid var(--amber)}.cbox.pending p{margin:0 0 .3rem;color:var(--fg);white-space:pre-wrap;max-width:44rem}
+.cbox.thread{border-left:3px solid var(--accent)}
+.cbox .acts a,.cbox .acts button.link{border:0;padding:0;background:none;color:var(--accent)}
+details.cbox>summary,details.review>summary{cursor:pointer;color:var(--fg)}
+details.review>summary{font-weight:600}
+details.review[open]>summary{margin-bottom:.8rem}
+details.cbox[open]>summary{margin-bottom:.6rem}
+.review li.editing{display:block}
+.review .cmt{margin:0 0 .8rem;max-width:60rem}.review .cmt p{margin:.2rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.review .who{font-weight:600}
+.runtests{font-size:.84rem;margin:.6rem 0 0}
+.runtests button{color:var(--accent);margin-left:.6rem}.runtests button:hover{text-decoration:underline}
+.review{margin:1.5rem 0 0;padding:1rem 1.1rem;border:1px solid var(--line);border-radius:10px;font-size:.86rem}
+.review h3{margin:0 0 .6rem}
+.review ul{list-style:none;margin:0 0 .75rem;padding:0;display:grid;gap:.4rem}
+.review li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.75rem;align-items:baseline}
+.review li .at,.review li .rm{color:var(--accent);font-family:var(--code);font-size:.8rem}
+.review li .rm{font-family:var(--ui)}
+.review li .txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.review textarea{display:block;width:100%;min-height:3.2rem;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.45rem .6rem;resize:vertical}
+.review .acts{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .75rem;margin-top:.6rem;color:var(--muted)}
+.review .acts button{border:1px solid var(--line);border-radius:6px;padding:.3rem .85rem;background:var(--bg)}
+.review .acts button:hover{background:var(--hover)}.review .acts button:disabled{opacity:.6;cursor:default}
+.review .err{color:var(--delbar)}.review .ok{color:var(--addbar)}
+.state{display:inline-flex;align-items:center;gap:.45rem;font-size:.84rem;color:var(--muted)}
+.state::before{content:"";width:.55rem;height:.55rem;border-radius:50%;background:var(--amber)}
+.state.good::before{background:var(--addbar)}.state.bad::before{background:var(--delbar)}
+.banner{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin:0 0 1.25rem;padding:.7rem 1rem;border:1px solid var(--amber);border-radius:8px;font-size:.86rem}
+.banner button{color:var(--accent);border:1px solid var(--line);border-radius:6px;padding:.25rem .75rem}
+.row .where .talk{color:var(--accent)}
+.ln .go{flex:none;margin:0 1rem 0 .5rem;font:.76rem/2 var(--ui);color:var(--accent)}
+.ln .go:hover{text-decoration:underline}
+.tk{color:var(--tk)}.ts{color:var(--ts)}.tc{color:var(--muted);font-style:italic}.tn{color:var(--tn)}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.5rem;padding:.75rem 1.25rem;border-top:1px solid var(--line);font-size:.78rem;color:var(--muted)}
+.sw{display:inline-block;width:.85rem;height:.85rem;border-radius:2px;vertical-align:-2px;margin-right:.45rem}
+
+/* Review progress */
+.rowwrap{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:.15rem}
+.tick{width:1.15rem;height:1.15rem;margin:.82rem 0 0 .1rem;border:1.5px solid var(--muted);border-radius:4px;display:grid;place-items:center;font:700 .72rem/1 var(--ui);color:var(--bg)}
+.tick:hover{border-color:var(--fg)}
+.tick[aria-checked="true"]{background:var(--addbar);border-color:var(--addbar)}
+.tick[aria-checked="true"]::after{content:"\2713"}
+.tick.none{visibility:hidden}
+.rowwrap.done .name{color:var(--muted);font-weight:400}
+.progress{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1rem;margin:.85rem 0 0;font-size:.84rem;color:var(--muted)}
+.progress .bar{flex:none;width:9rem;height:.35rem;border-radius:99px;background:var(--line);overflow:hidden}
+.progress .bar i{display:block;height:100%;background:var(--addbar);width:0}
+.progress button,.modes button{color:var(--accent)}
+.progress button:hover{text-decoration:underline}
+.keys{margin:.9rem 0 0;font-size:.8rem;color:var(--muted)}
+kbd{font:.78rem var(--code);border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:.05rem .35rem;margin:0 .1rem}
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.1rem;margin:1rem 0 0;font-size:.84rem}
+.tools input{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.35rem .6rem;width:16rem;max-width:100%}
+.tools input::placeholder{color:var(--muted)}
+.tools button{color:var(--accent)}.tools button:hover{text-decoration:underline}
+.tools button[aria-pressed="true"]{color:var(--fg);font-weight:600}
+.row .where .stale{color:var(--amber)}
+.range a.ticket{font:.9rem var(--code);padding:.3em .65em;border:1px solid var(--line);border-radius:5px}
+.nomatch{color:var(--muted);padding:.75rem .8rem;font-size:.86rem}
+ol.order>li.nomatch{padding-left:.8rem}ol.order>li.nomatch::before,ol.order>li.nomatch::after{display:none}
+/* Things to check */
+.row .where .flag{color:var(--delbar);font-weight:600}
+.row .where .flag.note{color:var(--amber);font-weight:400}
+.flags{padding:.85rem 1.25rem;border-bottom:1px solid var(--line);display:grid;gap:.5rem;font-size:.86rem;line-height:1.5}
+.flags div{padding-left:.75rem;border-left:3px solid var(--amber)}
+.flags div.warn{border-left-color:var(--delbar)}
+.flags .sig{font:.8rem/1.6 var(--code);overflow-wrap:anywhere;border-left-color:var(--line)}
+.flags .sig del{text-decoration:none;color:var(--delbar)}.flags .sig ins{text-decoration:none;color:var(--addbar)}
+#code header .actions{grid-column:2;grid-row:1/3;align-self:center;display:flex;gap:.5rem}
+#code header .actions .open{grid-column:auto;grid-row:auto}
+/* Diagram views */
+.modes{display:flex;flex-wrap:wrap;gap:.25rem 1.1rem;margin:0 0 .9rem;font-size:.84rem}
+.modes button[aria-pressed="true"]{color:var(--fg);font-weight:600;cursor:default}
+.modes button:not([aria-pressed="true"]):hover{text-decoration:underline}
+/* Bar the host adds above the report */
+.hostbar{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:center;padding:.65rem 1.75rem;border-bottom:1px solid var(--line);background:var(--panel);font-size:.84rem}
+.hostbar button{color:var(--accent);border:1px solid var(--line);border-radius:6px;padding:.3rem .75rem;background:var(--bg)}
+.hostbar button:hover{background:var(--hover)}.hostbar button:disabled{opacity:.6;cursor:default}
+.hostbar select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.3rem .5rem;max-width:30rem}
+
+@media(max-width:1099px){
+ #code{position:sticky;bottom:0;max-height:48vh;display:flex;flex-direction:column;border-radius:10px 10px 0 0;box-shadow:0 -8px 24px color-mix(in srgb,var(--bg) 70%,transparent)}
+ .src{flex:1}
+}
+@media(min-width:1100px){
+ .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2.25rem;align-items:start}
+ #code{position:sticky;top:1rem;margin-top:0;max-height:calc(100vh - 2rem);display:flex;flex-direction:column}
+ .src{flex:1}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<main id="main"></main>
+<aside id="code" aria-live="polite"><div class="empty">Select a symbol, a diagram node or a sequence arrow to see its code here.</div></aside>
+</div>
+<script id="data" type="application/json">/*PRFLOW_DATA*/</script>
+<script type="module">
+const R = JSON.parse(document.getElementById('data').textContent);
+const KIND = {module:'top-level code',function:'function',method:'method',class:'class',struct:'struct',interface:'interface',trait:'trait',type:'type',enum:'enum',const:'const',namespace:'namespace',impl:'impl block',style:'style rule'};
+const main = document.getElementById('main'), panel = document.getElementById('code');
+// Append to the page, leaving out anything that is not there (the DOM would print "null").
+const add = (...kids) => main.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
+// Inside a VS Code webview, line links are handled by the extension and the theme follows the editor.
+const vsc = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
+// Light or dark. VS Code marks the page and sets its theme colours a moment after the page
+// starts, and can change them later, so this is re-read whenever either changes.
+let dark = false;
+let retheme = null;
+function readTheme() {
+  const c = document.body.classList;
+  if (c.contains('vscode-light') || c.contains('vscode-high-contrast-light')) return false;
+  if (c.contains('vscode-dark') || c.contains('vscode-high-contrast')) return true;
+  // Not marked (yet): go by how dark the editor background actually is.
+  const m = /^#([0-9a-f]{6})/i.exec(getComputedStyle(document.documentElement).getPropertyValue('--vscode-editor-background').trim());
+  if (m) {
+    const n = parseInt(m[1], 16);
+    return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 < 0.5;
+  }
+  return matchMedia('(prefers-color-scheme: dark)').matches;
+}
+function applyTheme() {
+  const now = readTheme(), was = document.documentElement.dataset.theme;
+  dark = now;
+  document.documentElement.dataset.theme = now ? 'dark' : 'light';
+  if (was && was !== document.documentElement.dataset.theme && retheme) retheme();
+}
+applyTheme();
+new MutationObserver(applyTheme).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+// A host (the VS Code extension) can add controls marked data-post; their value is sent to it on change.
+document.addEventListener('change', e => {
+  const el = e.target.closest && e.target.closest('[data-post]');
+  if (el && vsc) vsc.postMessage({ type: el.dataset.post, value: el.value });
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('button[data-post]');
+  if (b && vsc) {
+    if (b.hasAttribute('data-lock')) b.disabled = true;
+    vsc.postMessage({ type: b.dataset.post });
+    return;
+  }
+  const c = e.target.closest && e.target.closest('a[data-comment]');
+  if (c && vsc) {
+    e.preventDefault();
+    openComment(c.dataset.comment, +c.dataset.line, e.shiftKey);
+    return;
+  }
+  const d = e.target.closest && e.target.closest('a[data-diff]');
+  if (d && vsc) {
+    e.preventDefault();
+    vsc.postMessage({ type: 'diff', file: d.dataset.diff, line: +d.dataset.line });
+    return;
+  }
+  const a = e.target.closest && e.target.closest('a[data-file]');
+  if (a && vsc) {
+    e.preventDefault();
+    vsc.postMessage({ type: 'open', file: a.dataset.file, line: +a.dataset.line });
+  }
+});
+document.title = `PR flow: ${R.base} → ${R.head}`;
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+}
+// Long dotted names may wrap after a dot, not mid-word.
+const dotted = name => name.split('.').flatMap((part, i, all) => i < all.length - 1 ? [part + '.', h('wbr', {})] : [part]);
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const base = f => f.slice(f.lastIndexOf('/') + 1), dir = f => f.slice(0, Math.max(0, f.lastIndexOf('/')));
+const lines = s => s.end_line > s.line ? `${s.line}–${s.end_line}` : `${s.line}`;
+// Status and line counts, e.g. "changed  +20  −3". Unchanged symbols are context and show neither.
+const delta = s => s.status === 'unchanged'
+  ? h('span', { class: 'delta' }, h('span', { class: 's' }, 'unchanged'))
+  : h('span', { class: 'delta' }, h('span', { class: 's' }, s.status), h('span', { class: 'p' + (s.added ? '' : ' z') }, `+${s.added}`), h('span', { class: 'm' + (s.removed ? '' : ' z') }, `−${s.removed}`));
+
+// Enough colour to read code by: comments, strings, numbers and keywords. Line by line, so a
+// multi-line comment or string is only tinted where it starts.
+const KEYWORDS = 'abstract as async await break case catch class const continue def default defer delete do elif else enum export extends false finally fn for from func function go if impl implements import in instanceof interface is let match mod mut new nil None null of package private protected pub public readonly return self static struct super switch this throw trait true try type typeof undefined use var void where while with yield';
+const TOKEN = new RegExp(String.raw`(\/\/.*$|\/\*.*?(?:\*\/|$)|^\s*#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + '`(?:\\\\.|[^`\\\\])*`' + String.raw`)|\b(\d[\d_]*(?:\.\d+)?)\b|\b(${KEYWORDS.split(' ').join('|')})\b`, 'g');
+function tint(text) {
+  const out = [];
+  let last = 0;
+  for (const m of text.matchAll(TOKEN)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(h('span', { class: m[1] ? 'tc' : m[2] ? 'ts' : m[3] ? 'tn' : 'tk' }, m[0]));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out.length ? out : ' ';
+}
+function editorUrl(file, line) {
+  if (vsc) return '#';
+  if (!R.editor) return null;
+  return `${R.editor}://file/${encodeURI((R.root + '/' + file).replace(/^\/+/, ''))}:${line}`;
+}
+function lookup(key) {
+  const [group, i] = key.split(':');
+  if (group === 'iso') return { sym: R.isolated[i], flow: null, idx: +i };
+  if (group === 'test') return { sym: R.tests[i], flow: null, idx: +i };
+  const flow = R.flows[+group.slice(1)];
+  return { sym: flow.symbols[i], flow, idx: +i, fi: +group.slice(1) };
+}
+
+// ---- Commenting on a line, written right under it. The host posts it and reports back.
+const waiting = {};
+// Ask the host to do something and wait for its answer.
+function ask(type, payload) {
+  return new Promise(resolve => {
+    const id = String(Date.now()) + Math.random();
+    waiting[id] = resolve;
+    vsc.postMessage({ type, id, ...payload });
+  });
+}
+window.addEventListener('message', e => {
+  const m = e.data || {};
+  if (m.id && waiting[m.id]) { waiting[m.id](m); delete waiting[m.id]; return; }
+  if (m.type === 'prUpdated' && !document.querySelector('.banner')) {
+    main.prepend(h('div', { class: 'banner' }, m.text || 'This pull request has changed on GitHub.', h('button', { 'data-post': 'reload', 'data-lock': '' }, 'Reload')));
+  }
+  if (m.type === 'reveal') {
+    const key = findSymbol(m.file, m.line);
+    if (!key) { vsc.postMessage({ type: 'notInReport', file: m.file, line: m.line }); return; }
+    const fi = /^f(\d+):/.exec(key);
+    if (fi && showOrder[+fi[1]]) showOrder[+fi[1]]();
+    select(key, m.line);
+    const row = document.querySelector(`.row[data-key="${key}"]`);
+    if (row) row.scrollIntoView({ block: 'center' });
+  }
+});
+const showOrder = [];
+// The changed symbol that holds a line, preferring the smallest.
+function findSymbol(file, line) {
+  let best = null;
+  const consider = (s, key) => {
+    if (s.file === file && line >= s.line && line <= s.end_line && (!best || s.end_line - s.line < best.size)) best = { key, size: s.end_line - s.line };
+  };
+  R.flows.forEach((f, fi) => f.symbols.forEach((s, i) => consider(s, `f${fi}:${i}`)));
+  R.isolated.forEach((s, i) => consider(s, `iso:${i}`));
+  R.tests.forEach((s, i) => consider(s, `test:${i}`));
+  return best && best.key;
+}
+// The comment being written: its box and the lines it covers. Shift-clicking another + extends it.
+let draft = null;
+function openComment(file, line, extend) {
+  const rowFor = n => [...panel.querySelectorAll('.ln')].find(r => { const a = r.querySelector('a.n'); return a && a.dataset.file === file && +a.dataset.line === n; });
+  if (!rowFor(line)) return;
+  const live = draft && draft.box.isConnected && draft.file === file;
+  if (live && extend) {
+    draft.start = Math.min(draft.start, line);
+    draft.end = Math.max(draft.end, line);
+  } else if (live && line >= draft.start && line <= draft.end) {
+    draft.area.focus();
+    return;
+  } else {
+    if (draft && draft.box.isConnected) draft.close();
+    const area = h('textarea', {});
+    const status = h('span', {});
+    const queue = h('button', { class: 'go2', title: 'Keep it with your other comments and post them together when you submit your review' }, 'Add to review');
+    const post = h('button', { title: 'Post this one comment straight away' }, 'Post now');
+    const suggest = h('button', { title: 'Offer replacement code the author can accept with one click' }, 'Suggest a change');
+    const cancel = h('button', {}, 'Cancel');
+    const box = h('div', { class: 'cbox' }, area, h('div', { class: 'acts' }, queue, post, suggest, cancel, status));
+    const d = draft = { box, area, file, start: line, end: line, marked: [] };
+    d.close = () => { d.marked.forEach(r => r.classList.remove('picked')); box.remove(); };
+    d.hint = () => {
+      status.className = '';
+      status.textContent = 'Shift-click another + to cover more lines.';
+    };
+    queue.addEventListener('click', () => {
+      const body = area.value.trim();
+      if (!body) { status.className = 'err'; status.textContent = 'Write something first.'; area.focus(); return; }
+      pending.push({ id: String(Date.now()) + Math.random(), file, line: d.end, startLine: d.start, body });
+      savePending();
+      d.close();
+      draft = null;
+      if (shown) lineNotes(shown, panel.querySelector('.src-in'));
+    });
+    suggest.addEventListener('click', () => {
+      // GitHub shows this block as a diff against the covered lines, with a button to apply it.
+      const code = shown && shown.code ? shown.code.lines.slice(d.start - shown.code.start, d.end - shown.code.start + 1).join('\n') : '';
+      area.value += (area.value && !area.value.endsWith('\n') ? '\n' : '') + '```suggestion\n' + code + '\n```\n';
+      area.focus();
+    });
+    const send = () => {
+      const body = area.value.trim();
+      if (!body) { status.className = 'err'; status.textContent = 'Write something first.'; area.focus(); return; }
+      queue.disabled = suggest.disabled = post.disabled = cancel.disabled = area.disabled = true;
+      status.className = '';
+      status.textContent = 'Posting…';
+      ask('comment', { file, line: d.end, startLine: d.start, body }).then(result => {
+        if (result.ok) {
+          d.marked.forEach(r => r.classList.remove('picked'));
+          if (draft === d) draft = null;
+          box.className = 'cbox done';
+          box.replaceChildren(h('p', {}, body), 'Posted on the pull request. ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+        } else {
+          queue.disabled = suggest.disabled = post.disabled = cancel.disabled = area.disabled = false;
+          status.className = 'err';
+          status.replaceChildren(result.error || 'Could not post the comment.', ' ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+        }
+      });
+    };
+    post.addEventListener('click', send);
+    cancel.addEventListener('click', d.close);
+    area.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); queue.click(); }
+      if (e.key === 'Escape') d.close();
+    });
+  }
+  // Show which lines the comment covers, and sit the box under the last of them.
+  const d = draft;
+  d.marked.forEach(r => r.classList.remove('picked'));
+  d.marked = [];
+  for (let n = d.start; n <= d.end; n++) { const r = rowFor(n); if (r) { r.classList.add('picked'); d.marked.push(r); } }
+  const label = d.start === d.end ? `line ${d.end}` : `lines ${d.start} to ${d.end}`;
+  d.area.placeholder = `Comment on ${label}`;
+  d.area.setAttribute('aria-label', `Comment on ${label}`);
+  d.hint();
+  rowFor(d.end).after(d.box);
+  d.area.focus();
+}
+
+// ---- Review progress: which symbols you have ticked off. A tick is dropped when the
+// symbol's code changes, so new commits bring it back for another look.
+const HOST = window.__prflowHost || {};
+const STORE = `prflow:${R.root}:${R.base}`;
+
+// ---- Your review of the pull request: comments waiting to be posted together, and the
+// conversations already on it.
+const canReview = !!(vsc && HOST.prUrl);
+let pending = Array.isArray(HOST.pending) ? HOST.pending.slice() : [];
+const threads = Array.isArray(HOST.threads) ? HOST.threads : [];
+let shown = null;
+const reviewList = h('div', {}), reviewStatus = h('span', {});
+const reviewSummary = h('textarea', { placeholder: 'Overall comment (optional, needed to request changes)', 'aria-label': 'Overall review comment' });
+function savePending() {
+  vsc.postMessage({ type: 'pending', value: pending });
+  refreshReview();
+}
+function removePending(id) {
+  pending = pending.filter(p => p.id !== id);
+  savePending();
+  if (shown) lineNotes(shown, panel.querySelector('.src-in'));
+}
+// Swap a waiting comment for a box to rewrite it in. `host` is the element that shows it.
+function editPending(p, host) {
+  const area = h('textarea', { 'aria-label': 'Edit comment' });
+  area.value = p.body;
+  const save = h('button', { class: 'go2' }, 'Save'), stop = h('button', {}, 'Cancel'), note = h('span', {});
+  const done = () => { refreshReview(); if (shown) lineNotes(shown, panel.querySelector('.src-in')); };
+  save.addEventListener('click', () => {
+    const body = area.value.trim();
+    if (!body) { note.className = 'err'; note.textContent = 'Write something, or cancel and remove the comment.'; area.focus(); return; }
+    p.body = body;
+    vsc.postMessage({ type: 'pending', value: pending });
+    done();
+  });
+  stop.addEventListener('click', done);
+  area.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save.click(); }
+    if (e.key === 'Escape') done();
+  });
+  host.classList.add('editing');
+  host.replaceChildren(area, h('div', { class: 'acts' }, save, stop, note));
+  area.focus();
+}
+function refreshReview() {
+  reviewList.replaceChildren(pending.length
+    ? h('ul', {}, pending.map(p => { const li = h('li', {},
+        h('button', { class: 'at', title: 'Show this line', onclick: () => { const key = findSymbol(p.file, p.line); if (key) select(key, p.line); } }, `${base(p.file)}:${p.startLine && p.startLine < p.line ? p.startLine + '-' : ''}${p.line}`),
+        h('span', { class: 'txt' }, p.body),
+        h('span', {}, h('button', { class: 'rm', onclick: () => editPending(p, li) }, 'Edit'), ' ', h('button', { class: 'rm', onclick: () => removePending(p.id) }, 'Remove'))); return li; }))
+    : h('p', { class: 'note', style: 'margin:0 0 .75rem' }, 'No comments waiting. Press + on a changed line and choose Add to review.'));
+}
+async function submitReview(event, buttons) {
+  buttons.forEach(b => { b.disabled = true; });
+  reviewStatus.className = '';
+  reviewStatus.textContent = 'Submitting…';
+  const result = await ask('submitReview', { event, body: reviewSummary.value.trim(), comments: pending });
+  buttons.forEach(b => { b.disabled = false; });
+  if (result.ok) {
+    pending = [];
+    reviewSummary.value = '';
+    refreshReview();
+    reviewStatus.className = 'ok';
+    reviewStatus.replaceChildren('Review submitted. ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+    if (shown) lineNotes(shown, panel.querySelector('.src-in'));
+  } else {
+    reviewStatus.className = 'err';
+    reviewStatus.replaceChildren(result.error || 'Could not submit the review.', ' ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+  }
+}
+function reviewPanel() {
+  const buttons = [['COMMENT', 'Submit comments'], ['APPROVE', 'Approve'], ['REQUEST_CHANGES', 'Request changes']].map(([event, label]) => h('button', {}, label));
+  buttons.forEach((b, i) => b.addEventListener('click', () => submitReview(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'][i], buttons)));
+  refreshReview();
+  return h('div', { class: 'review' }, h('h3', {}, 'Your review'), reviewList, reviewSummary, h('div', { class: 'acts' }, buttons, reviewStatus));
+}
+// The pull request's description and the comments that are not tied to a line.
+function discussionPanel() {
+  const d = HOST.description, items = Array.isArray(HOST.discussion) ? HOST.discussion : [];
+  if (!d && !items.length) return null;
+  const VERDICT = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes', COMMENTED: 'reviewed', DISMISSED: 'review dismissed' };
+  const entry = c => h('div', { class: 'cmt' }, h('span', { class: 'who' }, c.author), c.state ? [' ', h('span', {}, VERDICT[c.state] || '')] : null, ' ', h('span', { class: 'note' }, when(c.at)),
+    c.url ? [' ', h('a', { class: 'note', href: c.url }, 'Open on GitHub')] : null, c.body ? h('p', {}, c.body) : null);
+  const list = h('div', {}, items.map(entry));
+  const count = h('span', {}, plural(items.length, 'comment'));
+  const area = h('textarea', { placeholder: 'Comment on the pull request as a whole', 'aria-label': 'Comment on the pull request' });
+  const send = h('button', {}, 'Comment'), note = h('span', {});
+  send.addEventListener('click', async () => {
+    const body = area.value.trim();
+    if (!body) { note.className = 'err'; note.textContent = 'Write something first.'; area.focus(); return; }
+    send.disabled = area.disabled = true;
+    note.className = '';
+    note.textContent = 'Posting…';
+    const result = await ask('issueComment', { body });
+    send.disabled = area.disabled = false;
+    if (result.ok) {
+      items.push({ author: 'You', at: new Date().toISOString(), body, url: result.url });
+      list.append(entry(items[items.length - 1]));
+      count.textContent = plural(items.length, 'comment');
+      area.value = '';
+      note.className = 'ok';
+      note.textContent = 'Posted.';
+    } else {
+      note.className = 'err';
+      note.textContent = result.error || 'Could not post the comment.';
+    }
+  });
+  return h('details', { class: 'review' }, h('summary', {}, 'Description and ', count),
+    d ? h('div', { class: 'cmt' }, h('span', { class: 'who' }, d.author), ' ', h('span', { class: 'note' }, when(d.at)), h('p', {}, d.body || 'No description.')) : null,
+    list, area, h('div', { class: 'acts' }, send, note));
+}
+const when = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); };
+// Conversations and waiting comments, placed under the lines they are about.
+function lineNotes(sym, inner) {
+  if (!inner || !sym.code) return;
+  inner.querySelectorAll('.cbox.thread, .cbox.pending').forEach(b => b.remove());
+  const last = sym.code.start + sym.code.lines.length - 1;
+  const rowAt = n => [...inner.querySelectorAll('.ln')].find(r => { const a = r.querySelector('a.n'); return a && +a.dataset.line === n; });
+  for (const t of threads.filter(t => t.path === sym.file && t.line >= sym.code.start && t.line <= last)) {
+    const row = rowAt(t.line);
+    if (!row) continue;
+    const list = h('div', {}, t.comments.map(c => h('div', { class: 'cmt' }, h('span', { class: 'who' }, c.author), ' ', h('span', { class: 'note' }, when(c.at)), h('p', {}, c.body))));
+    const acts = h('div', { class: 'acts' });
+    const reply = h('button', { class: 'link' }, 'Reply');
+    reply.addEventListener('click', () => {
+      const area = h('textarea', { placeholder: 'Reply', 'aria-label': 'Reply' }), send = h('button', { class: 'go2' }, 'Post reply'), stop = h('button', {}, 'Cancel'), note = h('span', {});
+      const form = h('div', {}, area, h('div', { class: 'acts' }, send, stop, note));
+      acts.before(form);
+      reply.hidden = true;
+      area.focus();
+      stop.addEventListener('click', () => { form.remove(); reply.hidden = false; });
+      send.addEventListener('click', async () => {
+        const body = area.value.trim();
+        if (!body) { note.className = 'err'; note.textContent = 'Write something first.'; return; }
+        send.disabled = stop.disabled = area.disabled = true;
+        note.className = '';
+        note.textContent = 'Posting…';
+        const result = await ask('reply', { commentId: t.replyTo, body });
+        if (result.ok) {
+          t.comments.push({ author: 'You', at: new Date().toISOString(), body });
+          list.append(h('div', { class: 'cmt' }, h('span', { class: 'who' }, 'You'), h('p', {}, body)));
+          form.remove();
+          reply.hidden = false;
+        } else {
+          send.disabled = stop.disabled = area.disabled = false;
+          note.className = 'err';
+          note.textContent = result.error || 'Could not post the reply.';
+        }
+      });
+    });
+    const state = h('span', {});
+    const flip = t.id && (t.resolved ? t.canUnresolve : t.canResolve) ? h('button', { class: 'link' }, t.resolved ? 'Unresolve' : 'Resolve conversation') : null;
+    if (flip) flip.addEventListener('click', async () => {
+      flip.disabled = true;
+      const result = await ask('resolve', { threadId: t.id, resolved: !t.resolved });
+      if (result.ok) {
+        t.resolved = !t.resolved;
+        lineNotes(sym, inner);
+        refreshProgress();
+      } else {
+        flip.disabled = false;
+        state.className = 'err';
+        state.textContent = result.error || 'Could not change the conversation.';
+      }
+    });
+    acts.append(t.outdated ? h('span', {}, 'On an earlier version of this code') : '', t.replyTo ? reply : '', flip || '', t.url ? h('a', { href: t.url }, 'Open on GitHub') : '', state);
+    // A resolved conversation stays folded until asked for.
+    row.after(t.resolved
+      ? h('details', { class: 'cbox thread' }, h('summary', {}, `Resolved conversation, ${plural(t.comments.length, 'comment')}`), list, acts)
+      : h('div', { class: 'cbox thread' }, list, acts));
+  }
+  for (const p of pending.filter(p => p.file === sym.file && p.line >= sym.code.start && p.line <= last)) {
+    const row = rowAt(p.line);
+    if (!row) continue;
+    const box = h('div', { class: 'cbox pending' }, h('p', {}, p.body), h('div', { class: 'acts' }, h('span', {}, 'Waiting in your review, not posted yet.'),
+      h('button', { class: 'link', onclick: () => editPending(p, box) }, 'Edit'), h('button', { class: 'link', onclick: () => removePending(p.id) }, 'Remove')));
+    row.after(box);
+  }
+}
+const threadsIn = s => threads.filter(t => t.path === s.file && t.line >= s.line && t.line <= s.end_line);
+function talkText(s) {
+  const all = threadsIn(s), open = all.filter(t => !t.resolved).length;
+  return open ? `${open} open ${open === 1 ? 'conversation' : 'conversations'}` : `${plural(all.length, 'conversation')}, resolved`;
+}
+const symId = s => `${s.file}::${s.name}`;
+function symHash(s) {
+  const text = s.code ? s.code.lines.join('\n') + '|' + s.code.changed.join(',') : `${s.added}:${s.removed}`;
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
+  return String(hash);
+}
+let reviewed = {};
+try {
+  reviewed = HOST.reviewed || JSON.parse(localStorage.getItem(STORE) || '{}') || {};
+} catch (e) { /* storage is unavailable here; ticks last until the page closes */ }
+const isReviewed = s => reviewed[symId(s)] === symHash(s);
+// Ticked earlier, but its code is different now.
+const isStale = s => reviewed[symId(s)] != null && !isReviewed(s);
+const filter = { text: '', hideDone: false, hideContext: false };
+const reviewable = s => s.status !== 'unchanged';
+function saveReviewed() {
+  if (vsc) vsc.postMessage({ type: 'reviewed', value: reviewed });
+  else try { localStorage.setItem(STORE, JSON.stringify(reviewed)); } catch (e) { /* see above */ }
+}
+// ---- Files marked Viewed on GitHub. A file counts as viewed once every changed symbol in
+// it is ticked; a file already viewed there arrives with its symbols ticked.
+const viewed = new Set(Array.isArray(HOST.viewed) ? HOST.viewed : []);
+const syncViewed = !!(vsc && HOST.syncViewed);
+const viewedNote = h('span', { class: 'note' });
+const everySym = () => [...R.flows.flatMap(f => f.symbols), ...R.isolated, ...R.tests];
+const fileDone = file => { const syms = everySym().filter(s => s.file === file && reviewable(s)); return syms.length > 0 && syms.every(isReviewed); };
+function refreshViewed(error) {
+  if (!syncViewed) return;
+  viewedNote.className = error ? 'err' : 'note';
+  viewedNote.textContent = error || `Ticks sync with Viewed on GitHub: ${viewed.size} of ${plural(HOST.viewedTotal || viewed.size, 'file')} viewed.`;
+}
+let viewedQueue = Promise.resolve();
+function syncFile(file) {
+  if (!syncViewed) return;
+  viewedQueue = viewedQueue.then(async () => {
+    const want = fileDone(file);
+    if (want === viewed.has(file)) return;
+    const result = await ask('viewed', { path: file, viewed: want });
+    if (result.ok) { if (want) viewed.add(file); else viewed.delete(file); refreshViewed(); }
+    else refreshViewed(result.error || 'Could not update Viewed on GitHub.');
+  });
+}
+if (syncViewed) {
+  let pulled = false;
+  for (const s of everySym()) if (viewed.has(s.file) && reviewable(s) && !isReviewed(s)) { reviewed[symId(s)] = symHash(s); pulled = true; }
+  if (pulled) saveReviewed();
+  refreshViewed();
+}
+const progressEls = [];
+function refreshProgress() {
+  document.querySelectorAll('.rowwrap').forEach(w => {
+    const s = lookup(w.dataset.key).sym, done = reviewable(s) && isReviewed(s);
+    w.classList.toggle('done', done);
+    w.querySelector('.tick').setAttribute('aria-checked', done);
+    w.parentElement.classList.toggle('done', done);
+    w.querySelector('.stale').hidden = !isStale(s);
+    const talk = w.querySelector('.talk');
+    if (talk) talk.textContent = talkText(s);
+    const needle = filter.text.toLowerCase();
+    const match = !needle || s.name.toLowerCase().includes(needle) || s.file.toLowerCase().includes(needle);
+    w.parentElement.hidden = !match || (filter.hideDone && done) || (filter.hideContext && s.status === 'unchanged');
+  });
+  // Say so when a filter leaves a list empty.
+  document.querySelectorAll('ol.order, ul.plain').forEach(list => {
+    const empty = ![...list.children].some(li => !li.hidden && !li.classList.contains('nomatch'));
+    let note = list.querySelector('.nomatch');
+    if (empty && !note) list.append(h('li', { class: 'nomatch' }, 'Nothing here matches the current filter.'));
+    if (!empty && note) note.remove();
+  });
+  for (const p of progressEls) {
+    const syms = p.syms().filter(reviewable), n = syms.filter(isReviewed).length;
+    const stale = syms.filter(isStale).length;
+    p.text.textContent = `${n} of ${syms.length} reviewed` + (stale ? `, ${stale} changed since your review` : '');
+    p.fill.style.width = syms.length ? `${Math.round(100 * n / syms.length)}%` : '0';
+  }
+}
+function toggleReviewed(key) {
+  const s = lookup(key).sym;
+  if (!reviewable(s)) return;
+  if (isReviewed(s)) delete reviewed[symId(s)]; else reviewed[symId(s)] = symHash(s);
+  saveReviewed();
+  syncFile(s.file);
+  refreshProgress();
+}
+function progress(syms, withNext) {
+  const fill = h('i', {}), text = h('span', {});
+  progressEls.push({ syms, fill, text });
+  return h('div', { class: 'progress' }, h('span', { class: 'bar' }, fill), text,
+    withNext ? h('button', { onclick: () => step('unreviewed') }, 'Next unreviewed') : null);
+}
+
+// ---- Moving through the rows that are on screen.
+let current = null;
+function step(how) {
+  const rows = [...document.querySelectorAll('button.row')].filter(r => r.offsetParent);
+  if (!rows.length) return;
+  const at = rows.findIndex(r => r.dataset.key === current);
+  let next;
+  if (how === 'unreviewed') {
+    const open = r => { const s = lookup(r.dataset.key).sym; return reviewable(s) && !isReviewed(s); };
+    next = rows.slice(at + 1).find(open) || rows.find(open);
+  } else {
+    next = rows[Math.min(rows.length - 1, Math.max(0, at + how))];
+  }
+  if (!next) return;
+  select(next.dataset.key);
+  next.scrollIntoView({ block: 'nearest' });
+}
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  if (e.key === '/') document.getElementById('filter').focus();
+  else if (e.key === 'j') step(1);
+  else if (e.key === 'k') step(-1);
+  else if (e.key === 'n') step('unreviewed');
+  else if (e.key === 'x' && current) toggleReviewed(current);
+  else return;
+  e.preventDefault();
+});
+
+// ---- Dependency graph text, built here so it can be redrawn around a selection or per file.
+const mm = t => String(t).replace(/#/g, '#35;').replace(/;/g, '#59;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/"/g, '#quot;');
+const CLASSES = `  classDef new fill:#d3f9d8,stroke:#2b8a3e,color:#000
+  classDef changed fill:#fff3bf,stroke:#e67700,color:#000
+  classDef unchanged fill:#f1f3f5,stroke:#868e96,color:#000,stroke-dasharray:4 3
+  classDef sel stroke-width:3px
+`;
+function chartText(f, view, sel) {
+  const files = [...new Set(f.symbols.map(s => s.file))];
+  let out = 'flowchart TD\n';
+  if (view.mode === 'files') {
+    files.forEach((file, k) => {
+      const n = f.symbols.filter(s => s.file === file).length;
+      out += `  g${k}["${mm(base(file))}<br/>${n} symbol${n === 1 ? '' : 's'}"]\n`;
+    });
+    const seen = new Set();
+    for (const e of f.edges) {
+      const a = files.indexOf(f.symbols[e.from].file), b = files.indexOf(f.symbols[e.to].file);
+      if (a !== b && !seen.has(a + '>' + b)) { seen.add(a + '>' + b); out += `  g${a} --> g${b}\n`; }
+    }
+    files.forEach((file, k) => {
+      const all = f.symbols.filter(s => s.file === file);
+      out += `  class g${k} ${all.every(s => s.status === 'new') ? 'new' : all.some(s => s.status !== 'unchanged') ? 'changed' : 'unchanged'}\n`;
+    });
+    return out + CLASSES;
+  }
+  // Which symbols to draw: everything, or a centre (a symbol or a file) and what touches it.
+  let keep = null;
+  const centre = view.mode === 'near' ? (sel == null ? null : [sel]) : view.mode === 'file' ? f.symbols.map((s, i) => s.file === view.file ? i : -1).filter(i => i >= 0) : null;
+  if (centre) {
+    keep = new Set(centre);
+    for (const e of f.edges) { if (keep.has(e.from) && centre.includes(e.from)) keep.add(e.to); if (centre.includes(e.to)) keep.add(e.from); }
+  }
+  const shown = i => !keep || keep.has(i);
+  files.forEach((file, k) => {
+    const rows = f.symbols.map((s, i) => [s, i]).filter(([s, i]) => s.file === file && shown(i));
+    if (!rows.length) return;
+    out += `  subgraph f${k}["${mm(file)}"]\n`;
+    for (const [s, i] of rows) out += `    n${i}["${i + 1}. ${mm(s.name)}"]\n`;
+    out += '  end\n';
+  });
+  for (const e of f.edges) {
+    if (!shown(e.from) || !shown(e.to)) continue;
+    out += `  n${e.from} ${e.call ? '-->' : '-.->'}${e.via ? `|"${mm(e.via)}"|` : ''} n${e.to}\n`;
+  }
+  out += CLASSES;
+  f.symbols.forEach((s, i) => { if (shown(i)) out += `  class n${i} ${s.status}\n`; });
+  if (sel != null && shown(sel)) out += `  class n${sel} sel\n`;
+  return out;
+}
+const depViews = [];
+
+function select(key, focusLine) {
+  current = key;
+  shown = lookup(key).sym;
+  const { sym, flow, idx, fi } = lookup(key);
+  document.querySelectorAll('.row.sel').forEach(r => r.classList.remove('sel'));
+  document.querySelectorAll(`.row[data-key="${key}"]`).forEach(r => r.classList.add('sel'));
+  const calls = {}, rel = h('div', { class: 'rel' });
+  const lineList = ls => (ls.length === 1 ? 'line ' : 'lines ') + ls.join(', ');
+  const relation = (e, incoming) => {
+    const kind = !e.via ? (e.call ? 'call' : 'use') : /^(GET|POST|PUT|PATCH|DELETE) /.test(e.via) ? 'http' : e.via.startsWith('table ') ? 'table' : 'signal';
+    return { call: ['Calls', 'Called by'], use: ['Uses', 'Used by'], http: ['Requests', 'Requested by'], signal: ['Triggers', 'Triggered by'], table: ['Changes the table of', 'Table changed by'] }[kind][incoming ? 1 : 0];
+  };
+  if (flow) {
+    const out = flow.edges.filter(e => e.from === idx), inc = flow.edges.filter(e => e.to === idx);
+    for (const e of out) for (const l of e.lines) (calls[l] ||= []).push(e.to);
+    const jump = (i, line) => h('button', { class: 'v', onclick: () => select(`f${fi}:${i}`, line) }, flow.symbols[i].name);
+    for (const e of out) rel.append(h('span', { class: 'k' }, relation(e, false)), jump(e.to, null), h('span', { class: 'l' }, (e.via ? e.via + ', ' : '') + lineList(e.lines)));
+    for (const e of inc) rel.append(h('span', { class: 'k' }, relation(e, true)), jump(e.from, e.lines[0]), h('span', { class: 'l' }, lineList(e.lines)));
+    const dv = depViews[fi];
+    if (dv && dv.view.mode === 'near') dv.redraw(idx);
+    else if (dv) dv.sel = idx;
+  }
+  const fileLink = (file, line, label, cls) => {
+    const u = editorUrl(file, line);
+    return u ? h('a', { class: cls, href: u, 'data-file': file, 'data-line': line }, label) : h('span', { class: cls }, label);
+  };
+  if (sym.callers && sym.callers.length) {
+    rel.append(h('span', { class: 'sub' }, 'Unchanged code outside this PR'));
+    for (const c of sym.callers) rel.append(h('span', { class: 'k' }, c.call ? 'Called by' : 'Used by'), h('span', { class: 'v' }, c.name), fileLink(c.file, c.line, `${base(c.file)}:${c.line}`, 'l'));
+    if (sym.callers_total > sym.callers.length) rel.append(h('span', { class: 'sub' }, `and ${sym.callers_total - sym.callers.length} more`));
+  }
+  const url = editorUrl(sym.file, focusLine || sym.line);
+  const head = h('header', {},
+    h('div', { class: 'title' }, dotted(sym.name)),
+    h('div', { class: 'actions' },
+      vsc && HOST.prUrl && sym.status !== 'unchanged' ? h('a', { class: 'open', href: '#', title: 'Write a comment on the first changed line. Hover a changed line and press + to pick another.', 'data-comment': sym.file, 'data-line': (sym.code && sym.code.changed.includes(focusLine) && focusLine) || (sym.code && sym.code.changed[0]) || sym.line }, 'Comment') : null,
+      vsc && sym.status === 'changed' ? h('a', { class: 'open', href: '#', 'data-diff': sym.file, 'data-line': focusLine || sym.line }, 'Open diff') : null,
+      url ? h('a', { class: 'open', href: url, 'data-file': sym.file, 'data-line': focusLine || sym.line }, vsc ? 'Open in editor' : `Open in ${R.editor === 'vscode' ? 'VS Code' : R.editor}`) : null),
+    h('div', { class: 'meta' }, h('span', {}, KIND[sym.kind] || sym.kind), h('span', { class: 'file', title: sym.file }, `${sym.file}:${lines(sym)}`), delta(sym)));
+  panel.replaceChildren(head);
+  if ((sym.flags && sym.flags.length) || sym.signature) {
+    panel.append(h('div', { class: 'flags' },
+      (sym.flags || []).map(f => h('div', { class: f.level }, f.text)),
+      sym.signature ? h('div', { class: 'sig' }, h('del', {}, sym.name.split('.').pop() + sym.signature.before), h('br', {}), h('ins', {}, sym.name.split('.').pop() + sym.signature.after)) : null));
+  }
+  if (rel.children.length) panel.append(rel);
+  const src = h('div', { class: 'src' });
+  if (!sym.code) {
+    src.append(h('div', { class: 'empty' }, 'Source not available for this symbol.'));
+    panel.append(src);
+  } else {
+    const inner = h('div', { class: 'src-in' });
+    const changed = new Set(sym.code.changed);
+    const canComment = vsc && HOST.prUrl;
+    const removed = {};
+    for (const b of sym.code.removed || []) (removed[b.before] ||= []).push(...b.lines);
+    let focusEl = null;
+    sym.code.lines.forEach((text, k) => {
+      const n = sym.code.start + k, u = editorUrl(sym.file, n);
+      for (const gone of removed[n] || []) inner.append(h('div', { class: 'ln del' }, h('span', { class: 'n' }, '−'), h('span', { class: 't' }, tint(gone))));
+      const row = h('div', { class: 'ln' + (changed.has(n) ? ' add' : '') + (calls[n] ? ' call' : '') + (n === focusLine ? ' focus' : '') },
+        u ? h('a', { class: 'n', href: u, 'data-file': sym.file, 'data-line': n, title: 'Open this line in the editor' }, n) : h('span', { class: 'n' }, n),
+        // GitHub accepts comments on lines the pull request changed.
+        canComment ? (changed.has(n) ? h('a', { class: 'cm', href: '#', title: `Comment on line ${n}`, 'aria-label': `Comment on line ${n}`, 'data-comment': sym.file, 'data-line': n }, '+') : h('span', { class: 'cm off' })) : null,
+        h('span', { class: 't' }, tint(text)),
+        (calls[n] || []).map(t => h('button', { class: 'go', title: 'Show ' + flow.symbols[t].name, onclick: () => select(`f${fi}:${t}`) }, flow.symbols[t].name)));
+      if (n === focusLine) focusEl = row;
+      inner.append(row);
+    });
+    src.append(inner);
+    lineNotes(sym, inner);
+    if (sym.code.truncated) src.append(h('div', { class: 'empty' }, `Cut short here. The symbol continues to line ${sym.end_line}.`));
+    panel.append(src);
+    // Scroll the code box only. scrollIntoView would also move the page.
+    src.scrollTop = focusEl ? Math.max(0, focusEl.offsetTop - src.offsetTop - src.clientHeight / 2) : 0;
+  }
+  panel.append(h('div', { class: 'legend' },
+    h('span', {}, h('span', { class: 'sw', style: 'background:var(--add);border-left:3px solid var(--addbar)' }), 'Added or changed'),
+    h('span', {}, h('span', { class: 'sw', style: 'background:var(--del);border-left:3px solid var(--delbar)' }), 'Removed'),
+    vsc && HOST.prUrl ? h('span', {}, 'Hover a changed line and press + to comment. Shift-click a second + to cover several lines.') : null,
+    flow ? h('span', {}, 'A name at the end of a line jumps to that symbol') : null));
+}
+
+function symRow(key, s) {
+  const warns = (s.flags || []).filter(f => f.level === 'warn').length, notes = (s.flags || []).length - warns;
+  const tick = reviewable(s)
+    ? h('button', { class: 'tick', role: 'checkbox', 'aria-checked': 'false', 'aria-label': `Reviewed ${s.name}`, title: 'Mark as reviewed (x)', onclick: () => toggleReviewed(key) })
+    : h('span', { class: 'tick none' });
+  return h('div', { class: 'rowwrap', 'data-key': key }, tick,
+    h('button', { class: 'row' + (s.status === 'unchanged' ? ' ctx' : ''), 'data-key': key, onclick: () => select(key) },
+      h('span', { class: 'name' }, dotted(s.name)), delta(s),
+      h('span', { class: 'where' },
+        h('span', {}, KIND[s.kind] || s.kind),
+        h('span', { class: 'file', title: s.file }, `${base(s.file)}:${lines(s)}`),
+        h('span', { title: s.file }, dir(s.file)),
+        h('span', { class: 'stale', hidden: 'hidden' }, 'changed since your review'),
+        threadsIn(s).length ? h('span', { class: 'talk' }, talkText(s)) : null,
+        warns ? h('span', { class: 'flag', title: s.flags.map(f => f.text).join('\n') }, `${warns} to check`) : notes ? h('span', { class: 'flag note', title: s.flags.map(f => f.text).join('\n') }, 'note') : null,
+        s.callers_total ? h('span', { class: 'out', title: 'Unchanged code outside this PR refers to this symbol' }, `used by ${s.callers_total} outside this PR`) : null)));
+}
+
+// Test files that refer to changed code, with a way to run just those.
+function runLine(lead, files, none, changed = []) {
+  if (!files.length) return none ? h('p', { class: 'note runtests' }, none) : null;
+  const shownFiles = files.slice(0, 6);
+  return h('p', { class: 'note runtests' }, lead, shownFiles.map((t, i) => [i ? ', ' : '', h('code', { title: t }, base(t)), changed.includes(t) ? ' (changed in this PR)' : '']),
+    files.length > shownFiles.length ? h('span', { title: files.slice(6).join('\n') }, ` and ${files.length - shownFiles.length} more`) : null,
+    vsc ? [h('button', { title: 'Runs these test files in a terminal', onclick: () => vsc.postMessage({ type: 'runTests', files }) }, files.length === 1 ? 'Run it' : `Run these ${files.length}`),
+      h('button', { onclick: () => vsc.postMessage({ type: 'copyTests', files }) }, 'Copy command')] : null);
+}
+const NOTES = {
+  scip: 'Links are exact, from the SCIP index.',
+  editor: "Links are exact, from the editor's language server.",
+  'scip+names': 'Links are exact where the SCIP index covers a file, and matched by name elsewhere.',
+  names: 'Links are matched by name, so some may be missing where names collide.',
+};
+add(
+  h('h1', {}, 'How this change fits together'),
+  h('div', { class: 'range' }, h('code', {}, R.head), h('span', { class: 'to' }, 'compared with'), h('code', {}, R.base),
+    R.ticket ? [h('span', { class: 'to' }, 'for ticket'), R.ticket.url ? h('a', { class: 'ticket', href: R.ticket.url, title: 'Open the ticket' }, R.ticket.key) : h('code', { title: 'Set a ticket link in the settings to make this a link' }, R.ticket.key)] : null),
+  HOST.checks || HOST.decision ? h('div', { class: 'range' },
+    HOST.checks ? h('a', { class: 'state ' + ({ SUCCESS: 'good', FAILURE: 'bad', ERROR: 'bad' }[HOST.checks] || ''), href: HOST.prUrl + '/checks' },
+      ({ SUCCESS: 'Checks passing', FAILURE: 'Checks failing', ERROR: 'Checks failing', PENDING: 'Checks running', EXPECTED: 'Checks running' }[HOST.checks] || 'Checks: ' + HOST.checks.toLowerCase())) : null,
+    HOST.decision ? h('span', { class: 'state ' + ({ APPROVED: 'good', CHANGES_REQUESTED: 'bad' }[HOST.decision] || '') },
+      ({ APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' }[HOST.decision] || HOST.decision)) : null) : null,
+  h('ul', { class: 'facts' },
+    h('li', {}, h('b', {}, R.files_changed), ` ${R.files_changed === 1 ? 'file' : 'files'} changed`),
+    h('li', {}, h('b', {}, R.symbols_changed), ` ${R.symbols_changed === 1 ? 'symbol' : 'symbols'} changed`),
+    h('li', {}, h('b', {}, R.flows.length), ` connected ${R.flows.length === 1 ? 'flow' : 'flows'}`)),
+  h('p', { class: 'how' + (R.resolution === 'scip' || R.resolution === 'editor' ? ' exact' : '') }, NOTES[R.resolution] || ''),
+  progress(() => [...R.flows.flatMap(f => f.symbols), ...R.isolated, ...R.tests], true),
+  h('div', { class: 'tools' },
+    h('input', { id: 'filter', type: 'search', placeholder: 'Filter by name or file', 'aria-label': 'Filter symbols by name or file',
+      oninput: e => { filter.text = e.target.value.trim(); refreshProgress(); } }),
+    ...[['hideDone', 'Hide reviewed'], ['hideContext', 'Hide unchanged context']].map(([key, label]) =>
+      h('button', { 'aria-pressed': 'false', onclick: e => { filter[key] = !filter[key]; e.currentTarget.setAttribute('aria-pressed', filter[key]); refreshProgress(); } }, label)),
+    viewedNote),
+  // Left out when the one flow's own line would say the same.
+  (all => R.flows.length === 1 && all.length === (R.flows[0].run_tests || []).length ? null : runLine('Tests for this whole change: ', all))(
+    [...new Set([...R.flows.flatMap(f => f.run_tests || []), ...(R.isolated_run_tests || []), ...R.tests.map(s => s.file)])].sort()),
+  canReview ? discussionPanel() : null,
+  canReview ? reviewPanel() : null,
+  h('p', { class: 'keys' }, h('kbd', {}, 'j'), h('kbd', {}, 'k'), ' move through symbols ', h('kbd', {}, 'x'), ' mark reviewed ', h('kbd', {}, 'n'), ' next unreviewed ', h('kbd', {}, '/'), ' filter'));
+
+const diagrams = [];
+// Set once Mermaid has loaded. Tabs call it so a diagram draws as soon as its tab opens.
+let drawDiagram = null;
+R.flows.forEach((f, fi) => {
+  add(h('h2', {}, `Flow ${fi + 1}, starting at `, h('code', {}, f.title)),
+    h('p', {}, `${plural(f.changed, 'changed symbol')} across ${plural(f.files, 'file')}.`),
+    progress(() => f.symbols, false));
+  add(runLine('Tests that refer to this code: ', f.run_tests || f.tests, f.changed ? 'No test refers directly to the changed code in this flow.' : '', f.tests));
+
+  // One view at a time, so the page stays short and nothing is far from the code panel.
+  const views = [];
+  const order = h('div', { class: 'view' },
+    h('p', { class: 'note' }, R.order === 'bottom-up' ? 'Dependencies come before the code that uses them.' : 'Callers come before the code they use.'),
+    h('ol', { class: 'order' }, f.symbols.map((s, i) => h('li', { class: s.status, 'data-n': i + 1 }, symRow(`f${fi}:${i}`, s)))));
+  views.push(['Reading order', order]);
+
+  const dep = h('div', { class: 'diagram' });
+  // Three ways to draw the graph: all of it, one symbol and what touches it, or one box per file.
+  const dv = { view: { mode: f.symbols.length > 25 ? 'files' : 'all' }, sel: null };
+  const files = [...new Set(f.symbols.map(s => s.file))];
+  const modes = h('div', { class: 'modes' });
+  const diagram = { el: dep, text: '', bind: svg => svg.querySelectorAll('g.node').forEach(g => {
+    const m = /flowchart-([ng])(\d+)-\d+$/.exec(g.id);
+    if (m && m[1] === 'n') g.addEventListener('click', () => select(`f${fi}:${m[2]}`));
+    if (m && m[1] === 'g') g.addEventListener('click', () => setMode({ mode: 'file', file: files[+m[2]] }));
+  }) };
+  const paint = () => {
+    const missing = dv.view.mode === 'near' && dv.sel == null;
+    diagram.text = chartText(f, missing ? { mode: 'all' } : dv.view, dv.sel);
+    diagram.queued = false;
+    if (drawDiagram && dep.offsetParent) drawDiagram(diagram);
+    modes.replaceChildren(
+      ...[['all', 'Whole flow'], ['near', 'Around the selected symbol'], ['files', 'One box per file']].map(([mode, label]) =>
+        h('button', { 'aria-pressed': String(dv.view.mode === mode), onclick: () => setMode({ mode }) }, label)),
+      dv.view.mode === 'file' ? h('span', { class: 'note' }, `Showing ${base(dv.view.file)} and what touches it`) : '',
+      missing ? h('span', { class: 'note' }, 'Select a symbol to centre on it') : '');
+  };
+  const setMode = view => { dv.view = view; paint(); };
+  dv.redraw = idx => { dv.sel = idx; paint(); };
+  depViews[fi] = dv;
+  paint();
+  views.push(['Dependencies', h('div', { class: 'view' }, modes, h('p', { class: 'note' }, 'Solid lines call, dotted lines use. Select a box to see its code.'), dep)]);
+  diagrams.push(diagram);
+  f.sequences.forEach(s => {
+    const el = h('div', { class: 'diagram' });
+    views.push([f.sequences.length === 1 ? 'Call sequence' : `Sequence from ${s.entry}`,
+      h('div', { class: 'view' }, h('p', { class: 'note' }, 'What can happen starting from ', h('code', {}, s.entry), ', in source order. Select an arrow label to see the calling line.'), el)]);
+    diagrams.push({ el, text: s.mermaid, bind: svg => svg.querySelectorAll('.messageText').forEach((t, k) => {
+      const st = s.steps[k];
+      if (st) t.addEventListener('click', () => st.from == null ? select(`f${fi}:${st.to}`) : select(`f${fi}:${st.from}`, st.line));
+    }) });
+  });
+  const tabs = h('div', { class: 'tabs', role: 'tablist' });
+  const show = k => {
+    views.forEach(([, el], i) => {
+      el.hidden = i !== k;
+      tabs.children[i].setAttribute('aria-selected', i === k);
+    });
+    const d = diagrams.find(d => views[k][1].contains(d.el));
+    if (d && drawDiagram) drawDiagram(d);
+  };
+  views.forEach(([label], i) => tabs.append(h('button', { role: 'tab', onclick: () => show(i) }, label)));
+  add(tabs, ...views.map(v => v[1]));
+  show(0);
+  showOrder[fi] = () => show(0);
+});
+
+function table(title, lead, group, rows, tests) {
+  if (!rows.length) return;
+  add(h('h2', {}, title), h('p', { class: 'note' }, lead), tests ? runLine('Tests that refer to this code: ', tests) : null,
+    h('ul', { class: 'plain' }, rows.map((s, i) => h('li', {}, symRow(`${group}:${i}`, s)))));
+}
+table('Isolated changes', 'Not connected to any other changed symbol.', 'iso', R.isolated, R.isolated_run_tests || []);
+table('Changed tests', 'Test code that is not tied to one of the flows above.', 'test', R.tests);
+if (R.deleted && R.deleted.length) {
+  add(h('h2', {}, 'Removed symbols'), h('p', { class: 'note' }, 'Mentions are matched by name, so treat them as leads to check.'),
+    h('table', {}, h('tr', {}, h('th', {}, 'Symbol'), h('th', {}, 'Was at'), h('th', {}, 'Note')),
+      R.deleted.map(d => h('tr', {}, h('td', {}, h('code', {}, d.name), ' ', h('span', { class: 'note' }, KIND[d.kind] || d.kind)),
+        h('td', { class: 'mono' }, `${d.file}:${d.line}`),
+        h('td', {}, d.moved_to ? ['moved to ', h('code', {}, d.moved_to)]
+          : !d.mentions_total ? 'no remaining mentions found'
+          : [h('span', { class: 'warn' }, 'possibly still referenced'), ' at ',
+             d.mentions.map((m, i) => [i ? ', ' : '', (() => { const u = editorUrl(m.file, m.line); return u ? h('a', { href: u, 'data-file': m.file, 'data-line': m.line }, `${m.file}:${m.line}`) : `${m.file}:${m.line}`; })()]),
+             d.mentions_total > d.mentions.length ? ` and ${d.mentions_total - d.mentions.length} more` : ''])))));
+}
+if (R.other_files.length) {
+  add(h('h2', {}, 'Other files'), h('table', {},
+    h('tr', {}, h('th', {}, 'File'), h('th', {}, 'Change'), h('th', {}, 'Note')),
+    R.other_files.map(f => h('tr', {}, h('td', {}, h('code', {}, f.path)), h('td', {}, `+${f.added} −${f.removed}`), h('td', {}, f.note)))));
+}
+
+refreshProgress();
+
+// Diagrams render one at a time as they scroll into view, so a long report opens at once.
+const fallback = d => d.el.replaceChildren(h('pre', { class: 'mono', style: 'text-align:left' }, d.text));
+for (const d of diagrams) d.el.replaceChildren(h('div', { class: 'empty' }, 'Rendering diagram…'));
+try {
+  const mermaid = window.mermaid || (await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs')).default;
+  const setup = () => mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict', flowchart: { useMaxWidth: false }, sequence: { useMaxWidth: false } });
+  setup();
+  let n = 0, chain = Promise.resolve();
+  const render = d => {
+    if (d.queued) return chain;
+    d.queued = true;
+    chain = chain.then(async () => {
+      try {
+        const { svg } = await mermaid.render(`prflow-d${n++}`, d.text);
+        d.el.innerHTML = svg;
+        d.bind(d.el.querySelector('svg'));
+      } catch (e) {
+        fallback(d);
+      }
+    });
+    return chain;
+  };
+  const seen = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      seen.unobserve(e.target);
+      render(diagrams.find(d => d.el === e.target));
+    }
+  }, { rootMargin: '800px' });
+  diagrams.forEach(d => seen.observe(d.el));
+  drawDiagram = render;
+  // The theme changed after diagrams were drawn: draw them again in the new one.
+  retheme = () => {
+    setup();
+    for (const d of diagrams) {
+      const drawn = d.queued;
+      d.queued = false;
+      if (drawn && d.el.offsetParent) render(d);
+    }
+  };
+  // A tab that was opened before Mermaid finished loading.
+  diagrams.filter(d => d.el.offsetParent !== null && d.el.getBoundingClientRect().top < innerHeight + 800).forEach(render);
+  window.prflowRenderAll = () => Promise.all(diagrams.map(render));
+  document.documentElement.dataset.rendered = diagrams.length;
+} catch (e) {
+  diagrams.forEach(fallback);
+  document.documentElement.dataset.rendered = 'offline';
+}
+</script>
+</body>
+</html>

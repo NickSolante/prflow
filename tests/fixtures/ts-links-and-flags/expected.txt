@@ -1,0 +1,43 @@
+links: names
+
+flow 1: AddInvitedBy1700000000000.up
+  1. AddInvitedBy1700000000000.up [method new]
+  2. UserEntity [class changed]
+  3. AddInvitedBy1700000000000.down [method new]
+  AddInvitedBy1700000000000.up uses UserEntity via table users at 3
+  AddInvitedBy1700000000000.down uses UserEntity via table users at 7
+
+flow 2: announce
+  1. announce [function changed]
+  2. WelcomeListener.onUserCreated [method changed]
+  announce calls WelcomeListener.onUserCreated via event user.created at 5
+  sequence from announce:
+      participant caller as Caller
+      participant p0 as bus.ts
+      participant p1 as WelcomeListener
+      caller->>p0: announce() [changed]
+      p0->>p1: event user.created [changed]
+
+flow 3: fetchUser
+  1. fetchUser [function changed]
+  2. UsersController.findOne [method changed]
+  fetchUser calls UsersController.findOne via GET /users/:param at 5
+  sequence from fetchUser:
+      participant caller as Caller
+      participant p0 as api.ts
+      participant p1 as UsersController
+      caller->>p0: fetchUser() [changed]
+      p0->>p1: GET /users/:param [changed]
+
+flow 4: Card
+  1. Card [function changed]
+  2. .tile [style changed]
+  Card uses .tile at 3
+
+isolated:
+  MailService.send [method changed] outside: Notifier.userCreated signature: (to: string, subject: string): void => (to: string, subject: string, urgent: boolean): void warn: Signature changed, and 1 caller outside this PR was not updated warn: Used outside this PR, and no test appears to refer to it
+  slugify [function changed] outside: HealthController.check note: No test changed with it (1 test already refers to it)
+  .badge [style changed] outside: Badge
+
+tests to run for isolated changes:
+  src/utils/slug.spec.ts

@@ -1,0 +1,199 @@
+//! End-to-end tests. Each case under tests/fixtures has a `before` and an `after` tree.
+//! They are committed in that order to a scratch repository, prflow is run on the pair,
+//! and a plain-text digest of the report is compared with `expected.txt`.
+//!
+//! After an intended change in behaviour, regenerate the digests and review the diff:
+//!
+//!     PRFLOW_BLESS=1 cargo test --test fixtures
+
+use serde_json::Value;
+use std::fmt::Write;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.email=test@example.com", "-c", "user.name=test", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git is required to run these tests");
+    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+fn symbol(s: &Value) -> String {
+    let mut out = format!("{} [{} {}]", text(&s["name"]), text(&s["kind"]), text(&s["status"]));
+    if s["callers_total"].as_u64().unwrap_or(0) > 0 {
+        let names: Vec<&str> = s["callers"].as_array().map(|a| a.iter().map(|c| text(&c["name"])).collect()).unwrap_or_default();
+        let _ = write!(out, " outside: {}", names.join(", "));
+    }
+    if let Some(sig) = s.get("signature") {
+        let _ = write!(out, " signature: {} => {}", text(&sig["before"]), text(&sig["after"]));
+    }
+    for f in s["flags"].as_array().into_iter().flatten() {
+        let _ = write!(out, " {}: {}", text(&f["level"]), text(&f["text"]));
+    }
+    out
+}
+
+/// The parts of a report that should only change on purpose.
+fn digest(report: &Value) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "links: {}", text(&report["resolution"]));
+    for (i, f) in report["flows"].as_array().into_iter().flatten().enumerate() {
+        let syms = f["symbols"].as_array().unwrap();
+        let _ = writeln!(o, "\nflow {}: {}", i + 1, text(&f["title"]));
+        for (n, s) in syms.iter().enumerate() {
+            let _ = writeln!(o, "  {}. {}", n + 1, symbol(s));
+        }
+        for e in f["edges"].as_array().into_iter().flatten() {
+            let name = |k: &str| text(&syms[e[k].as_u64().unwrap() as usize]["name"]);
+            let lines: Vec<String> = e["lines"].as_array().unwrap().iter().map(|l| l.to_string()).collect();
+            let via = e.get("via").map(|v| format!(" via {}", text(v))).unwrap_or_default();
+            let kind = if e["call"].as_bool().unwrap() { "calls" } else { "uses" };
+            let _ = writeln!(o, "  {} {kind} {}{via} at {}", name("from"), name("to"), lines.join(","));
+        }
+        for s in f["sequences"].as_array().into_iter().flatten() {
+            let _ = writeln!(o, "  sequence from {}:", text(&s["entry"]));
+            for line in text(&s["mermaid"]).lines().skip(1) {
+                let _ = writeln!(o, "    {}", line.trim_end());
+            }
+        }
+        for t in f["tests"].as_array().into_iter().flatten() {
+            let _ = writeln!(o, "  test: {}", text(t));
+        }
+        for t in f["run_tests"].as_array().into_iter().flatten() {
+            let _ = writeln!(o, "  run: {}", text(t));
+        }
+    }
+    for (title, key) in [("isolated", "isolated"), ("tests", "tests")] {
+        let rows = report[key].as_array().unwrap();
+        if !rows.is_empty() {
+            let _ = writeln!(o, "\n{title}:");
+            for s in rows {
+                let _ = writeln!(o, "  {}", symbol(s));
+            }
+        }
+    }
+    let run = report["isolated_run_tests"].as_array().unwrap();
+    if !run.is_empty() {
+        let _ = writeln!(o, "\ntests to run for isolated changes:");
+        for t in run {
+            let _ = writeln!(o, "  {}", text(t));
+        }
+    }
+    let removed = report["deleted"].as_array().unwrap();
+    if !removed.is_empty() {
+        let _ = writeln!(o, "\nremoved:");
+        for d in removed {
+            let note = match (d.get("moved_to"), d["mentions_total"].as_u64().unwrap_or(0)) {
+                (Some(to), _) => format!("moved to {}", text(to)),
+                (None, 0) => "no mentions".to_string(),
+                (None, _) => {
+                    let at: Vec<String> = d["mentions"].as_array().unwrap().iter().map(|m| format!("{}:{}", text(&m["file"]), m["line"])).collect();
+                    format!("still mentioned at {}", at.join(", "))
+                }
+            };
+            let _ = writeln!(o, "  {} [{}] {note}", text(&d["name"]), text(&d["kind"]));
+        }
+    }
+    let other = report["other_files"].as_array().unwrap();
+    if !other.is_empty() {
+        let _ = writeln!(o, "\nother files:");
+        for f in other {
+            let _ = writeln!(o, "  {} ({})", text(&f["path"]), text(&f["note"]));
+        }
+    }
+    o
+}
+
+fn check(case: &str) {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(case);
+    let repo = std::env::temp_dir().join(format!("prflow-test-{case}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    copy_tree(&fixture.join("before"), &repo);
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "--message", "before"]);
+    for entry in fs::read_dir(&repo).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != ".git" {
+            if entry.file_type().unwrap().is_dir() { fs::remove_dir_all(entry.path()).unwrap() } else { fs::remove_file(entry.path()).unwrap() }
+        }
+    }
+    copy_tree(&fixture.join("after"), &repo);
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "--message", "after"]);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_prflow"))
+        .arg("-C")
+        .arg(&repo)
+        .args(["--base", "HEAD~1", "--head", "HEAD", "--format", "json"])
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&repo);
+    assert!(out.status.success(), "prflow failed: {}", String::from_utf8_lossy(&out.stderr));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("prflow should print JSON");
+    let actual = digest(&report);
+
+    let expected_path = fixture.join("expected.txt");
+    if std::env::var_os("PRFLOW_BLESS").is_some() {
+        fs::write(&expected_path, &actual).unwrap();
+        return;
+    }
+    let expected = fs::read_to_string(&expected_path).unwrap_or_default();
+    assert!(
+        expected == actual,
+        "report for `{case}` changed.\n--- expected\n{expected}\n--- actual\n{actual}\nIf this is intended, run: PRFLOW_BLESS=1 cargo test --test fixtures"
+    );
+}
+
+#[test]
+fn ts_flow() {
+    check("ts-flow");
+}
+
+#[test]
+fn ts_removed() {
+    check("ts-removed");
+}
+
+#[test]
+fn ts_links_and_flags() {
+    check("ts-links-and-flags");
+}
+
+#[test]
+fn rust_basic() {
+    check("rust-basic");
+}
+
+#[test]
+fn python_basic() {
+    check("python-basic");
+}
+
+#[test]
+fn go_basic() {
+    check("go-basic");
+}

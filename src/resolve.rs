@@ -1,0 +1,717 @@
+//! Reference resolution: which definition does an identifier point at?
+//!
+//! Two strategies. With a SCIP index the answer is exact, because it comes from the
+//! language's own compiler. Without one, names are matched heuristically.
+
+use crate::git::Source;
+use crate::lang::{self, Ctx, Kind, Lang, ParsedFile, Ref};
+use anyhow::{Context, Result};
+use protobuf::Message;
+use rayon::prelude::*;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// (file index, definition index within that file)
+pub type DefId = (u32, u32);
+
+#[derive(Clone, Debug)]
+pub struct Edge {
+    pub to: DefId,
+    pub call: bool,
+    pub byte: usize,
+    /// 1-based line of the reference.
+    pub line: usize,
+    pub ctx: Vec<Ctx>,
+    /// For a request matched to a route handler: "POST /users/:id".
+    pub via: Option<String>,
+}
+
+const MAX_FILE_BYTES: usize = 1_000_000;
+
+struct ScipDoc {
+    /// (row, column) -> (symbol id, is definition)
+    occ: HashMap<(u32, u32), (u32, bool)>,
+    local_defs: HashMap<u32, (u32, u32)>,
+}
+
+/// A position as an editor reports it: 0-based line, UTF-16 column.
+#[derive(Deserialize)]
+pub struct Pos {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+}
+
+/// "The identifier at `at` is defined at `to`."
+#[derive(Deserialize)]
+pub struct DefLink {
+    #[serde(flatten)]
+    pub at: Pos,
+    pub to_file: String,
+    pub to_line: u32,
+    pub to_col: u32,
+}
+
+/// "The symbol whose name is at `at` is referred to from each of `uses`."
+#[derive(Deserialize)]
+pub struct RefLink {
+    #[serde(flatten)]
+    pub at: Pos,
+    pub uses: Vec<Pos>,
+}
+
+/// Reference answers supplied from outside, for example by an editor's language server.
+#[derive(Deserialize, Default)]
+pub struct Links {
+    #[serde(default)]
+    pub definitions: Vec<DefLink>,
+    #[serde(default)]
+    pub references: Vec<RefLink>,
+}
+
+pub struct ScipIndex {
+    /// True for supplied links: they are the only source of references, for every file.
+    exclusive: bool,
+    interner: HashMap<String, u32>,
+    local: Vec<bool>,
+    docs: HashMap<String, ScipDoc>,
+    doc_paths: Vec<String>,
+    /// global symbol id -> (doc index, row, column)
+    defs: HashMap<u32, (u32, u32, u32)>,
+}
+
+impl ScipIndex {
+    pub fn load(files: &[PathBuf], repo_root: &Path, scip_root: Option<&str>) -> Result<ScipIndex> {
+        let mut idx = ScipIndex {
+            exclusive: false,
+            interner: HashMap::new(),
+            local: Vec::new(),
+            docs: HashMap::new(),
+            doc_paths: Vec::new(),
+            defs: HashMap::new(),
+        };
+        for file in files {
+            let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
+            let index = scip::types::Index::parse_from_bytes(&bytes)
+                .with_context(|| format!("{} is not a SCIP index", file.display()))?;
+            // Paths in the index are relative to where the indexer ran. If that is a
+            // subdirectory of this repository, prefix them; anywhere else (a temporary
+            // worktree, a CI checkout) is taken to be the repository root.
+            let prefix = match scip_root {
+                Some(p) => p.trim_matches('/').to_string(),
+                None => {
+                    let project = index.metadata.project_root.trim_start_matches("file://");
+                    Path::new(project)
+                        .strip_prefix(repo_root)
+                        .map(|p| p.to_string_lossy().trim_matches('/').to_string())
+                        .ok()
+                        // prflow's own indexing worktrees live under .git.
+                        .filter(|p| !p.starts_with(".git"))
+                        .unwrap_or_default()
+                }
+            };
+            for doc in &index.documents {
+                let rel = doc.relative_path.trim_start_matches("./");
+                let path = if prefix.is_empty() { rel.to_string() } else { format!("{prefix}/{rel}") };
+                let doc_id = idx.doc_paths.len() as u32;
+                idx.doc_paths.push(path.clone());
+                let mut sd = ScipDoc { occ: HashMap::new(), local_defs: HashMap::new() };
+                for o in &doc.occurrences {
+                    if o.symbol.is_empty() || o.range.len() < 3 {
+                        continue;
+                    }
+                    let (row, col) = (o.range[0] as u32, o.range[1] as u32);
+                    let next = idx.interner.len() as u32;
+                    let sym = *idx.interner.entry(o.symbol.clone()).or_insert(next);
+                    if sym == next {
+                        idx.local.push(o.symbol.starts_with("local "));
+                    }
+                    let is_def = o.symbol_roles & 1 != 0;
+                    sd.occ.insert((row, col), (sym, is_def));
+                    if is_def {
+                        if idx.local[sym as usize] {
+                            sd.local_defs.insert(sym, (row, col));
+                        } else {
+                            idx.defs.entry(sym).or_insert((doc_id, row, col));
+                        }
+                    }
+                }
+                idx.docs.insert(path, sd);
+            }
+        }
+        Ok(idx)
+    }
+
+    /// Build the same lookup structure from supplied links instead of an index file.
+    pub fn from_links(links: Links) -> ScipIndex {
+        let mut idx = ScipIndex {
+            exclusive: true,
+            interner: HashMap::new(),
+            local: Vec::new(),
+            docs: HashMap::new(),
+            doc_paths: Vec::new(),
+            defs: HashMap::new(),
+        };
+        let add = |idx: &mut ScipIndex, at: &Pos, to: (&str, u32, u32)| {
+            for path in [at.file.as_str(), to.0] {
+                if !idx.docs.contains_key(path) {
+                    idx.doc_paths.push(path.to_string());
+                    idx.docs.insert(path.to_string(), ScipDoc { occ: HashMap::new(), local_defs: HashMap::new() });
+                }
+            }
+            let next = idx.interner.len() as u32;
+            let sym = *idx.interner.entry(format!("{}:{}:{}", to.0, to.1, to.2)).or_insert(next);
+            if sym == next {
+                idx.local.push(false);
+                let doc = idx.doc_paths.iter().position(|p| p == to.0).unwrap_or(0) as u32;
+                idx.defs.insert(sym, (doc, to.1, to.2));
+            }
+            if (at.file.as_str(), at.line, at.col) != to {
+                if let Some(doc) = idx.docs.get_mut(&at.file) {
+                    doc.occ.insert((at.line, at.col), (sym, false));
+                }
+            }
+        };
+        for d in &links.definitions {
+            add(&mut idx, &d.at, (&d.to_file, d.to_line, d.to_col));
+        }
+        for r in &links.references {
+            for u in &r.uses {
+                add(&mut idx, u, (&r.at.file, r.at.line, r.at.col));
+            }
+        }
+        idx
+    }
+
+    pub fn is_exclusive(&self) -> bool {
+        self.exclusive
+    }
+
+    pub fn covers(&self, path: &str) -> bool {
+        self.exclusive || self.docs.contains_key(path)
+    }
+
+    pub fn doc_count(&self) -> usize {
+        self.docs.len()
+    }
+
+    /// Definition location (path, row, column) of the symbol referenced at a position.
+    fn target(&self, path: &str, row: u32, cols: [u32; 3]) -> Option<(String, u32, u32)> {
+        let doc = self.docs.get(path)?;
+        // Column encoding differs between indexers: try UTF-16, bytes, then code points.
+        let &(sym, is_def) = [cols[1], cols[0], cols[2]].iter().find_map(|&c| doc.occ.get(&(row, c)))?;
+        if is_def {
+            return None;
+        }
+        if self.local[sym as usize] {
+            let &(r, c) = doc.local_defs.get(&sym)?;
+            return Some((path.to_string(), r, c));
+        }
+        let &(d, r, c) = self.defs.get(&sym)?;
+        Some((self.doc_paths[d as usize].clone(), r, c))
+    }
+}
+
+/// Name a file is imported by: its stem, or its directory for index / mod / __init__ files.
+fn module_name(path: &str) -> &str {
+    let (dir, base) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
+    if matches!(stem, "index" | "mod" | "__init__" | "lib" | "main") && !dir.is_empty() {
+        lang::basename(dir)
+    } else {
+        stem
+    }
+}
+
+pub fn is_test_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let base = lang::basename(&lower);
+    [".spec.", ".test.", "_test.", ".e2e."].iter().any(|m| base.contains(m))
+        || base.starts_with("test_")
+        || ["test/", "tests/", "__tests__/", "e2e/"]
+            .iter()
+            .any(|d| lower.starts_with(d) || lower.contains(&format!("/{d}")))
+}
+
+/// Skips huge and minified files, which cost a lot and say little.
+fn parseable(src: &[u8]) -> bool {
+    let lines = src.iter().filter(|&&b| b == b'\n').count() + 1;
+    src.len() <= MAX_FILE_BYTES && src.len() / lines <= 400
+}
+
+pub struct Workspace {
+    pub files: Vec<ParsedFile>,
+    by_path: HashMap<String, Option<u32>>,
+    source: Source,
+    pub scip: Option<ScipIndex>,
+    names: Option<HashMap<String, Vec<DefId>>>,
+    /// Paths to seed the name index with when the whole repository is not scanned.
+    pub seed: Vec<String>,
+    pub scan_all: bool,
+    edge_cache: HashMap<DefId, Rc<Vec<Edge>>>,
+    /// True once any reference had to be resolved by name.
+    pub used_names: bool,
+    /// Definitions whose identifiers were looked up once per distinct name (see `representative`).
+    pub sampled: HashSet<DefId>,
+    /// Every HTTP route in the repository: (handler, method, path segments).
+    routes: Vec<(DefId, String, Vec<String>)>,
+    /// Handlers waiting on a named event, job or message: (kind, name) -> handlers.
+    listeners: HashMap<(&'static str, String), Vec<DefId>>,
+    /// Entity classes by the table they map to.
+    tables: HashMap<String, Vec<DefId>>,
+}
+
+/// Path segments with parameters and interpolations as `*`. Scheme, host and query are dropped.
+fn segments(path: &str) -> Vec<String> {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let path = path.split_once("://").map_or(path, |(_, rest)| rest.split_once('/').map_or("", |(_, p)| p));
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| if s.starts_with(':') || s.contains('*') || s.starts_with('{') { "*".to_string() } else { s.to_string() })
+        .collect()
+}
+
+/// Resolve `./x.module.css` against the importing file's directory.
+fn join_path(from_file: &str, source: &str) -> Option<String> {
+    if !source.starts_with('.') {
+        return None;
+    }
+    let mut parts: Vec<&str> = from_file.split('/').collect();
+    parts.pop();
+    for seg in source.split('/') {
+        match seg {
+            "." | "" => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// With supplied links, each definition is queried once per distinct (name, shape)
+/// rather than once per occurrence. This is the occurrence that stands for the rest.
+pub fn representative<'a>(file: &'a ParsedFile, r: &Ref) -> &'a Ref {
+    file.refs
+        .iter()
+        .find(|o| o.def == r.def && o.name == r.name && o.member == r.member && o.scoped == r.scoped)
+        .unwrap_or(&file.refs[0])
+}
+
+impl Workspace {
+    pub fn new(source: Source, scip: Option<ScipIndex>) -> Workspace {
+        Workspace {
+            files: Vec::new(),
+            by_path: HashMap::new(),
+            source,
+            scip,
+            names: None,
+            seed: Vec::new(),
+            scan_all: false,
+            edge_cache: HashMap::new(),
+            used_names: false,
+            sampled: HashSet::new(),
+            routes: Vec::new(),
+            listeners: HashMap::new(),
+            tables: HashMap::new(),
+        }
+    }
+
+    /// Parse a file on first use. None for unsupported, missing, huge or minified files.
+    pub fn load(&mut self, path: &str) -> Option<u32> {
+        if let Some(&cached) = self.by_path.get(path) {
+            return cached;
+        }
+        let parsed = Lang::from_path(path).and_then(|lang| {
+            let src = self.source.read(path)?;
+            if !parseable(&src) {
+                return None;
+            }
+            lang::parse(path, lang, &src)
+        });
+        let id = parsed.map(|p| {
+            self.files.push(p);
+            (self.files.len() - 1) as u32
+        });
+        self.by_path.insert(path.to_string(), id);
+        id
+    }
+
+    /// Lines of a file from the analysed revision.
+    pub fn read_lines(&mut self, path: &str) -> Option<Vec<String>> {
+        let bytes = self.source.read(path)?;
+        Some(String::from_utf8_lossy(&bytes).lines().map(str::to_string).collect())
+    }
+
+    pub fn def(&self, id: DefId) -> &lang::Def {
+        &self.files[id.0 as usize].defs[id.1 as usize]
+    }
+
+    pub fn path(&self, id: DefId) -> &str {
+        &self.files[id.0 as usize].path
+    }
+
+    pub fn is_test(&self, id: DefId) -> bool {
+        let file = &self.files[id.0 as usize];
+        is_test_path(&file.path) || self.def(id).test
+    }
+
+    fn ensure_names(&mut self) {
+        if self.names.is_some() {
+            return;
+        }
+        let paths =
+            if self.scan_all { self.source.list_files().unwrap_or_default() } else { self.seed.clone() };
+        // Only languages the change touches can link to it.
+        let families: HashSet<u8> = self.seed.iter().filter_map(|p| Lang::from_path(p)).map(Lang::family).collect();
+        // Read file contents one by one (git serves them from a single process), then parse on all cores.
+        let mut pending = Vec::new();
+        for p in paths {
+            let Some(lang) = Lang::from_path(&p) else { continue };
+            if self.by_path.contains_key(&p) || (!families.is_empty() && !families.contains(&lang.family())) {
+                continue;
+            }
+            let src = self.source.read(&p);
+            pending.push((p, lang, src));
+        }
+        let parsed: Vec<(String, Option<ParsedFile>)> = pending
+            .into_par_iter()
+            .map(|(p, lang, src)| {
+                let file = src.filter(|s| parseable(s)).and_then(|s| lang::parse(&p, lang, &s));
+                (p, file)
+            })
+            .collect();
+        for (p, file) in parsed {
+            let id = file.map(|f| {
+                self.files.push(f);
+                (self.files.len() - 1) as u32
+            });
+            self.by_path.insert(p, id);
+        }
+        let mut names: HashMap<String, Vec<DefId>> = HashMap::new();
+        for (fi, file) in self.files.iter().enumerate() {
+            for (di, d) in file.defs.iter().enumerate().skip(1) {
+                if !matches!(d.kind, Kind::Impl | Kind::Style) {
+                    names.entry(d.name.clone()).or_default().push((fi as u32, di as u32));
+                }
+            }
+        }
+        self.names = Some(names);
+        self.routes = self
+            .files
+            .iter()
+            .enumerate()
+            .flat_map(|(fi, f)| f.routes.iter().map(move |r| ((fi as u32, r.def as u32), r.method.clone(), segments(&r.path))))
+            .collect();
+        self.listeners.clear();
+        self.tables.clear();
+        for (fi, f) in self.files.iter().enumerate() {
+            for (def, kind, name) in &f.listeners {
+                self.listeners.entry((*kind, name.clone())).or_default().push((fi as u32, *def as u32));
+            }
+            for (def, table) in &f.entities {
+                self.tables.entry(table.to_lowercase()).or_default().push((fi as u32, *def as u32));
+            }
+        }
+    }
+
+    fn resolve_scip(&mut self, f: u32, r: &Ref) -> Option<DefId> {
+        let scip = self.scip.as_ref()?;
+        let file = &self.files[f as usize];
+        let (path, row, col) = scip.target(&file.path, r.row, r.cols).or_else(|| {
+            if !self.sampled.contains(&(f, r.def as u32)) {
+                return None;
+            }
+            let rep = representative(file, r);
+            scip.target(&file.path, rep.row, rep.cols)
+        })?;
+        let tf = self.load(&path)?;
+        let file = &self.files[tf as usize];
+        let exact = file
+            .defs
+            .iter()
+            .position(|d| d.name_pos.is_some_and(|(drow, dcols)| drow == row && dcols.contains(&col)));
+        exact.or_else(|| file.def_at_line(row as usize + 1)).map(|i| (tf, i as u32))
+    }
+
+    fn resolve_name(&mut self, f: u32, r: &Ref) -> Vec<DefId> {
+        if r.name.len() < 2 || (!r.call && r.member) {
+            return Vec::new();
+        }
+        self.ensure_names();
+        self.used_names = true;
+        let Some(cands) = self.names.as_ref().and_then(|n| n.get(&r.name)) else {
+            return Vec::new();
+        };
+        let file = &self.files[f as usize];
+        let owner = &file.defs[r.def];
+        let mut out: Vec<DefId> = cands
+            .iter()
+            .copied()
+            .filter(|&(cf, ci)| {
+                let cfile = &self.files[cf as usize];
+                let d = &cfile.defs[ci as usize];
+                if cfile.lang.family() != file.lang.family() || (cf, ci as usize) == (f, r.def) {
+                    return false;
+                }
+                let kind_ok = if r.call {
+                    match d.kind {
+                        Kind::Function => !r.member || (r.recv_ident && !r.self_recv),
+                        Kind::Class | Kind::Struct => !r.member,
+                        Kind::Method => r.member || r.scoped,
+                        _ => false,
+                    }
+                } else {
+                    d.kind.is_type_like() || matches!(d.kind, Kind::Const | Kind::Function)
+                };
+                if !kind_ok {
+                    return false;
+                }
+                if cf == f {
+                    return true;
+                }
+                // A method in another file only counts if this file mentions its owner type.
+                match (&d.container, d.kind) {
+                    (Some(c), Kind::Method) => {
+                        file.idents.contains(c.rsplit('.').next().unwrap_or(c))
+                    }
+                    _ => true,
+                }
+            })
+            .collect();
+        if r.self_recv {
+            if let Some(oc) = &owner.container {
+                let same: Vec<DefId> = out
+                    .iter()
+                    .copied()
+                    .filter(|&id| id.0 == f && self.def(id).container.as_ref() == Some(oc))
+                    .collect();
+                if !same.is_empty() {
+                    out = same;
+                }
+            }
+        } else if !r.member && out.iter().any(|c| c.0 == f) {
+            out.retain(|c| c.0 == f);
+        }
+        if out.len() > 1 {
+            // Same name in several places: keep the ones this file imports from.
+            let imported: Vec<DefId> = out
+                .iter()
+                .copied()
+                .filter(|&id| id.0 != f && file.imports.contains(module_name(self.path(id))))
+                .collect();
+            if !imported.is_empty() {
+                out = imported;
+            }
+        }
+        // Still ambiguous: a missing link is better than a wrong one.
+        if out.len() > 1 {
+            out.clear();
+        }
+        out
+    }
+
+    /// Parse every supported file so that reverse lookups see the whole repository.
+    pub fn ensure_all(&mut self) {
+        if !self.scan_all || self.names.is_none() {
+            self.scan_all = true;
+            self.names = None;
+            self.ensure_names();
+        }
+    }
+
+    /// Definitions outside `exclude` that refer to `target`: (caller, line, is call).
+    /// Returns at most `cap` of them plus the total found.
+    /// The third value counts test code that refers to it, which is not listed.
+    /// Test files with code that refers directly to any of `targets`, changed in this PR or not.
+    pub fn tests_reaching(&mut self, targets: &HashSet<DefId>) -> Vec<String> {
+        let mut by_name: HashMap<String, Vec<DefId>> = HashMap::new();
+        for &t in targets {
+            if self.def(t).kind != Kind::Module {
+                by_name.entry(self.def(t).name.clone()).or_default().push(t);
+            }
+        }
+        let mut candidates: Vec<DefId> = Vec::new();
+        for (fi, file) in self.files.iter().enumerate() {
+            if !by_name.keys().any(|n| file.idents.contains(n)) {
+                continue;
+            }
+            let whole_file = is_test_path(&file.path);
+            for r in file.refs.iter().filter(|r| by_name.contains_key(&r.name)) {
+                let id = (fi as u32, r.def as u32);
+                if (whole_file || file.defs[r.def].test) && !targets.contains(&id) && !candidates.contains(&id) {
+                    candidates.push(id);
+                }
+            }
+        }
+        let mut out: Vec<String> = Vec::new();
+        for c in candidates.into_iter().take(600) {
+            let path = self.path(c).to_string();
+            if !out.contains(&path) && self.edges_from(c).iter().any(|e| targets.contains(&e.to)) {
+                out.push(path);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    pub fn callers_of(&mut self, target: DefId, exclude: &HashSet<DefId>, cap: usize) -> (Vec<(DefId, usize, bool)>, usize, usize) {
+        let name = self.def(target).name.clone();
+        let family = self.files[target.0 as usize].lang.family();
+        let mut candidates: Vec<DefId> = Vec::new();
+        for (fi, file) in self.files.iter().enumerate() {
+            if file.lang.family() != family || !file.idents.contains(&name) {
+                continue;
+            }
+            for r in file.refs.iter().filter(|r| r.name == name) {
+                let id = (fi as u32, r.def as u32);
+                // An impl block mentioning its own type is not a caller.
+                let wrapper = file.defs[r.def].kind == Kind::Impl;
+                if id != target && !wrapper && !exclude.contains(&id) && candidates.last() != Some(&id) && !candidates.contains(&id) {
+                    candidates.push(id);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let mut tests = 0;
+        for c in candidates.into_iter().take(400) {
+            let Some(e) = self.edges_from(c).iter().find(|e| e.to == target).cloned() else { continue };
+            if self.is_test(c) {
+                tests += 1;
+            } else {
+                found.push((c, e.line, e.call));
+            }
+        }
+        let total = found.len();
+        found.truncate(cap);
+        (found, total, tests)
+    }
+
+    /// Places that still mention a removed symbol, by name: (path, line). Empty when
+    /// another definition with the same name exists, since the mentions are probably its.
+    pub fn mentions_of(&self, name: &str, container: Option<&str>, kind: Kind, family: u8, cap: usize) -> (Vec<(String, usize)>, usize) {
+        let same_name = self.names.as_ref().and_then(|n| n.get(name)).is_some_and(|defs| {
+            defs.iter().any(|&id| {
+                let d = self.def(id);
+                self.files[id.0 as usize].lang.family() == family
+                    && (kind != Kind::Method || (d.kind == Kind::Method && d.container.as_deref() == container))
+            })
+        });
+        if same_name || name.len() < 3 {
+            return (Vec::new(), 0);
+        }
+        let owner = container.map(|c| c.rsplit('.').next().unwrap_or(c));
+        let mut out = Vec::new();
+        for file in self.files.iter().filter(|f| f.lang.family() == family) {
+            if !file.idents.contains(name) || owner.is_some_and(|o| kind == Kind::Method && !file.idents.contains(o)) {
+                continue;
+            }
+            for r in file.refs.iter().filter(|r| r.name == name) {
+                let ok = if kind == Kind::Method { r.call && (r.member || r.scoped) } else { !r.member };
+                if ok {
+                    out.push((file.path.clone(), r.row as usize + 1));
+                }
+            }
+        }
+        out.dedup();
+        let total = out.len();
+        out.truncate(cap);
+        (out, total)
+    }
+
+    /// Definitions referenced from inside `id`, in source order.
+    pub fn edges_from(&mut self, id: DefId) -> Rc<Vec<Edge>> {
+        if let Some(e) = self.edge_cache.get(&id) {
+            return e.clone();
+        }
+        let file = &self.files[id.0 as usize];
+        let refs: Vec<Ref> = file.refs.iter().filter(|r| r.def == id.1 as usize).cloned().collect();
+        let covered = self.scip.as_ref().is_some_and(|s| s.covers(&file.path));
+        let mut edges = Vec::new();
+        for r in refs {
+            let targets: Vec<DefId> = if covered {
+                self.resolve_scip(id.0, &r).into_iter().collect()
+            } else {
+                self.resolve_name(id.0, &r)
+            };
+            for to in targets {
+                if to != id {
+                    edges.push(Edge { to, call: r.call, byte: r.byte, line: r.row as usize + 1, ctx: r.ctx.clone(), via: None });
+                }
+            }
+        }
+        // A request whose method and path match a route in this repository calls its handler.
+        // The request path may carry a prefix (/api, a host), so routes match on its tail.
+        let calls: Vec<lang::HttpCall> =
+            self.files[id.0 as usize].http_calls.iter().filter(|c| c.def == id.1 as usize).cloned().collect();
+        for c in calls {
+            let want = segments(&c.path);
+            let mut best: Vec<(usize, DefId, String)> = Vec::new();
+            for (handler, method, route) in &self.routes {
+                if *method != c.method || route.is_empty() || route.len() > want.len() {
+                    continue;
+                }
+                let tail = &want[want.len() - route.len()..];
+                let fits = route.iter().zip(tail).all(|(r, w)| r == "*" || w == "*" || r == w);
+                let literal = route.iter().zip(tail).filter(|(r, w)| *r != "*" && r == w).count();
+                if fits && literal > 0 {
+                    best.push((literal * 2 + route.len(), *handler, format!("{method} /{}", route.join("/").replace('*', ":param"))));
+                }
+            }
+            let top = best.iter().map(|b| b.0).max().unwrap_or(0);
+            best.retain(|b| b.0 == top);
+            if let [(_, handler, label)] = best.as_slice() {
+                if *handler != id {
+                    edges.push(Edge { to: *handler, call: true, byte: c.byte, line: c.row as usize + 1, ctx: Vec::new(), via: Some(label.clone()) });
+                }
+            }
+        }
+        // Emitting a named event, adding a named job or sending a named message reaches every
+        // handler registered under exactly that name.
+        let emits: Vec<lang::Emit> = self.files[id.0 as usize].emits.iter().filter(|e| e.def == id.1 as usize).cloned().collect();
+        for e in emits {
+            let kinds: &[&'static str] = match e.verb {
+                "emit" => &["event", "message"],
+                "add" => &["job"],
+                _ => &["message"],
+            };
+            for kind in kinds {
+                let handlers = self.listeners.get(&(*kind, e.name.clone())).cloned().unwrap_or_default();
+                for to in handlers.into_iter().take(6).filter(|to| *to != id) {
+                    edges.push(Edge { to, call: true, byte: e.byte, line: e.row as usize + 1, ctx: Vec::new(), via: Some(format!("{kind} {}", e.name)) });
+                }
+            }
+        }
+        // A migration that names a table touches the entity mapped to it.
+        let sql: Vec<lang::SqlTable> = self.files[id.0 as usize].sql_tables.iter().filter(|t| t.def == id.1 as usize).cloned().collect();
+        for t in sql {
+            let entities = self.tables.get(&t.table).cloned().unwrap_or_default();
+            if let [to] = entities.as_slice() {
+                edges.push(Edge { to: *to, call: false, byte: t.byte, line: t.row as usize + 1, ctx: Vec::new(), via: Some(format!("table {}", t.table)) });
+            }
+        }
+        // `styles.tile` uses the `.tile` rules of the stylesheet imported as `styles`.
+        let css: Vec<lang::CssRef> =
+            self.files[id.0 as usize].css_refs.iter().filter(|c| c.def == id.1 as usize).cloned().collect();
+        for c in css {
+            let Some(sheet) = join_path(&self.files[id.0 as usize].path, &c.source).and_then(|p| self.load(&p)) else { continue };
+            let rules: Vec<u32> = self.files[sheet as usize]
+                .defs
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.kind == Kind::Style && d.name == c.class)
+                .map(|(i, _)| i as u32)
+                .collect();
+            for rule in rules {
+                edges.push(Edge { to: (sheet, rule), call: false, byte: c.byte, line: c.row as usize + 1, ctx: Vec::new(), via: None });
+            }
+        }
+        edges.sort_by_key(|e| e.byte);
+        let rc = Rc::new(edges);
+        self.edge_cache.insert(id, rc.clone());
+        rc
+    }
+}

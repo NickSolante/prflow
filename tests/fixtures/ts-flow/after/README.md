@@ -1,0 +1,2 @@
+# Sample
+Invites are supported.

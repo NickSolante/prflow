@@ -1,0 +1,29 @@
+links: names
+
+flow 1: price
+  1. price [function changed] signature: (cart: &Cart) -> u32 => (cart: &Cart, tax: u32) -> u32 note: Signature changed
+  2. round [function new]
+  3. Cart.total [method changed]
+  4. Cart [struct changed]
+  price calls round at 15
+  price calls Cart.total at 15,17
+  price uses Cart at 13,17
+  sequence from price:
+      participant caller as Caller
+      participant p0 as lib.rs
+      participant p1 as Cart
+      caller->>p0: price() [changed]
+      loop for _ in 0..1
+        p0->>p0: round() [new]
+        p0->>p1: total() [changed]
+      end
+      p0->>p1: total() [changed]
+
+isolated:
+  label [function changed]
+
+tests:
+  tests.prices [function new]
+
+tests to run for isolated changes:
+  src/lib.rs

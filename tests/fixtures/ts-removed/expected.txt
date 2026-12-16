@@ -1,0 +1,8 @@
+links: names
+
+isolated:
+  slugify [function changed]
+
+removed:
+  titleCase [function] still mentioned at src/health.controller.ts:8
+  unusedHelper [function] no mentions
