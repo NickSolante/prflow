@@ -14,7 +14,7 @@ The same action is on the status bar (bottom right), at the top right of an open
 
 **PR Flow: Show flow for the current branch** does the same for your working tree, uncommitted changes included.
 
-The first run asks you to sign in to GitHub through VS Code. The extension fetches the PR's two branches from `origin` before analysing; it never checks anything out or changes your working tree.
+The first run asks you to sign in to GitHub through VS Code. The extension fetches the PR's two branches from `origin` before analysing. It never checks anything out or changes your working tree unless you ask it to switch to a pull request's branch (see below), which it confirms first and can undo.
 
 ## Working through a report
 
@@ -120,7 +120,9 @@ A bundled binary takes priority over one in `~/.cargo/bin`. While developing prf
 
 ## Status
 
-A personal project, used by one person on an Apple Silicon Mac. Much of what it sends to GitHub (reviews, replies, resolving conversations, Viewed marks) has only been tested against a stand-in for GitHub, and there is no Windows build. The main README has the details.
+PR Flow is a personal project in daily use: it reviews real pull requests on a TypeScript monorepo, on an Apple Silicon Mac. Ready-made builds cover Apple Silicon and Intel Macs and Linux; Windows is not built yet.
+
+The parts that write to GitHub for you (submitting reviews, replying to and resolving conversations, Viewed marks) have been checked mostly against a stand-in for GitHub, so treat them with a little care: if something looks off, the pull request on GitHub is the source of truth. Found a bug or have an idea? [Open an issue](https://github.com/NickSolante/prflow/issues). The [main README](https://github.com/NickSolante/prflow#status) has the full picture.
 
 Diagrams are drawn with Mermaid, which is bundled; see `THIRD-PARTY-NOTICES.md`.
 
