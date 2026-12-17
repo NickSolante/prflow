@@ -2,7 +2,7 @@
   "name": "prflow",
   "displayName": "PR Flow",
   "description": "See how the changes in a pull request connect: reading order, dependency graph and call sequence.",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "publisher": "local",
   "license": "Apache-2.0",
   "engines": {
@@ -48,6 +48,11 @@
       {
         "command": "prflow.showSymbol",
         "title": "Show in PR Flow"
+      },
+      {
+        "command": "prflow.switchToPr",
+        "title": "PR Flow: Switch to this pull request's branch",
+        "icon": "$(git-branch)"
       }
     ],
     "menus": {
@@ -82,6 +87,10 @@
         {
           "command": "prflow.showSymbol",
           "when": "prflow.hasReport"
+        },
+        {
+          "command": "prflow.switchToPr",
+          "when": "false"
         }
       ],
       "editor/context": [
@@ -89,6 +98,18 @@
           "command": "prflow.showSymbol",
           "when": "prflow.hasReport && resourceScheme == file",
           "group": "navigation@9"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "prflow.switchToPr",
+          "when": "view == prflow.prs && viewItem == pr",
+          "group": "inline"
+        },
+        {
+          "command": "prflow.switchToPr",
+          "when": "view == prflow.prs && viewItem == pr",
+          "group": "navigation@1"
         }
       ]
     },
