@@ -78,6 +78,7 @@ struct Cli {
     #[arg(long, conflicts_with = "scip")]
     links: Option<PathBuf>,
     /// Print the positions an editor should resolve for --links, as JSON, then stop.
+    /// With -o, also write the report matched by name to that file.
     #[arg(long)]
     emit_queries: bool,
     /// Link for the issue key found in the branch name, with {key} where the key goes,
@@ -257,7 +258,10 @@ If the index was built in a subdirectory, pass --scip-root."
     if cli.emit_queries {
         ws.ensure_all();
         println!("{}", serde_json::to_string(&queries(&ws, &changes, &root))?);
-        return Ok(());
+        // With -o, also write the report matched by name, so an editor can show it while it answers the queries.
+        if cli.output.is_none() {
+            return Ok(());
+        }
     }
     ws.sampled = changes.keys().copied().collect();
 
@@ -427,6 +431,7 @@ If the index was built in a subdirectory, pass --scip-root."
         isolated,
         tests: test_syms,
         isolated_run_tests,
+        test_lines: ws.test_lines.iter().map(|(p, l)| (p.clone(), *l)).collect(),
         deleted,
         unlinked_requests: unlinked,
         other_files: other,

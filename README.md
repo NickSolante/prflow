@@ -22,7 +22,7 @@ The easiest way to use prflow. It lists your pull requests, runs the analysis, s
 2. Install it:
 
    ```sh
-   code --install-extension prflow-darwin-arm64-0.12.3.vsix
+   code --install-extension prflow-darwin-arm64-0.12.4.vsix
    ```
 
 3. On macOS, the bundled binary is not notarised, so allow it once:
@@ -109,7 +109,7 @@ For each flow:
 - **Dependency graph.** Shows the whole flow, the selected symbol and its neighbours, or one box per file. Unchanged symbols that join two changes appear greyed.
 - **Sequence diagram.** Shows the calls that can happen, in source order. Calls inside `if` and loop bodies are wrapped in `alt`, `opt` and `loop` blocks labelled with the condition.
 - **Outside this PR.** Lists unchanged code that calls a changed symbol. This is where a change can break something the diff doesn't show.
-- **Tests to run.** Lists the test files that refer directly to a changed symbol, whether or not the PR touched them.
+- **Tests to run.** Lists the test files that refer directly to a changed symbol, whether or not the PR touched them. Each opens at the line where it first refers to the change (in JSON, `test_lines`).
 
 Each symbol can carry flags. These are leads worked out from the structure of the code alone:
 
@@ -117,7 +117,7 @@ Each symbol can carry flags. These are leads worked out from the structure of th
 - **No test refers to it.** Code outside the PR uses the symbol, but no test does.
 - **Removed.** The symbol was deleted. If something with the same name was added elsewhere, it is marked as moved. If its name still appears in the repository, it is marked "possibly still referenced".
 
-The HTML report is a single page. Click any symbol to see its code with the changed lines highlighted. Removed lines appear in red, and links lead to the other symbols in the flow. Tick boxes track what you have reviewed. Use `j` and `k` to move, `n` to go to the next unreviewed symbol and `x` to tick. Line numbers open the file in your editor. Each flow folds away under its heading, and **Full window** opens a diagram across the whole window, shrunk to fit.
+The HTML report is a single page. Click any symbol to see its code with the changed lines highlighted. Removed lines appear in red, and links lead to the other symbols in the flow. Tick boxes track what you have reviewed. Use `j` and `k` to move, `n` to go to the next unreviewed symbol and `x` to tick. Following a name out of the code panel adds a Back button (or press `b`), and a symbol's code reopens where you left it. In a large symbol, unchanged stretches fold away (open them whole or 20 lines at a time), and `]` and `[` step between its changes. Line numbers open the file in your editor. Each flow folds away under its heading, and **Full window** opens a diagram across the whole window, where you can drag to move around and pinch or Ctrl/⌘-scroll to zoom.
 
 ## How links are found
 
@@ -150,7 +150,7 @@ prflow --base origin/main --links links.json
 - `references`: `file`, `line`, `col`, and `uses: [{file, line, col}]`.
 - `implementations`: `file`, `line`, `col`, and `impls: [{file, line, col}]`.
 
-With `--links`, name matching is not used at all.
+With `--links`, name matching is not used at all. Adding `--format html -o report.html` to the `--emit-queries` run also writes the report matched by name, to show while the editor works on the answers.
 
 </details>
 

@@ -315,6 +315,8 @@ fn parseable(src: &[u8]) -> bool {
 
 pub struct Workspace {
     pub files: Vec<ParsedFile>,
+    /// For each test file listed to run, the first line where it refers to changed code.
+    pub test_lines: HashMap<String, usize>,
     by_path: HashMap<String, Option<u32>>,
     source: Source,
     pub scip: Option<ScipIndex>,
@@ -395,6 +397,7 @@ impl Workspace {
     pub fn new(source: Source, scip: Option<ScipIndex>) -> Workspace {
         Workspace {
             files: Vec::new(),
+            test_lines: HashMap::new(),
             by_path: HashMap::new(),
             source,
             scip,
@@ -794,12 +797,22 @@ impl Workspace {
         let mut out: Vec<String> = Vec::new();
         for c in candidates.into_iter().take(600) {
             let path = self.path(c).to_string();
-            if !out.contains(&path) && self.edges_from(c).iter().any(|e| targets.contains(&e.to)) {
-                out.push(path);
+            let first = self.edges_from(c).iter().filter(|e| targets.contains(&e.to)).map(|e| e.line).min();
+            if let Some(line) = first {
+                self.note_test_line(&path, line);
+                if !out.contains(&path) {
+                    out.push(path);
+                }
             }
         }
         out.sort();
         out
+    }
+
+    /// Remember the earliest line of a test file that refers to changed code.
+    pub fn note_test_line(&mut self, path: &str, line: usize) {
+        let at = self.test_lines.entry(path.to_string()).or_insert(line);
+        *at = (*at).min(line);
     }
 
     pub fn callers_of(&mut self, target: DefId, exclude: &HashSet<DefId>, cap: usize) -> (Vec<(DefId, usize, bool)>, usize, usize) {

@@ -210,6 +210,8 @@ pub struct Report {
     pub tests: Vec<Sym>,
     /// Test files that refer directly to one of the isolated changes.
     pub isolated_run_tests: Vec<String>,
+    /// For each test file in the lists above, the first line where it refers to changed code.
+    pub test_lines: std::collections::BTreeMap<String, usize>,
     pub deleted: Vec<Deleted>,
     /// Requests in changed code that did not link to a route handler.
     pub unlinked_requests: Vec<UnlinkedRequest>,
@@ -398,8 +400,10 @@ pub fn other_file(d: &FileDiff, note: &str) -> OtherFile {
 pub fn tests_touching(ws: &mut Workspace, tests: &[DefId], nodes: &HashSet<DefId>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for &t in tests {
-        if ws.edges_from(t).iter().any(|e| nodes.contains(&e.to)) {
+        let first = ws.edges_from(t).iter().filter(|e| nodes.contains(&e.to)).map(|e| e.line).min();
+        if let Some(line) = first {
             let p = ws.path(t).to_string();
+            ws.note_test_line(&p, line);
             if !out.contains(&p) {
                 out.push(p);
             }

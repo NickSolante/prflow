@@ -22,7 +22,7 @@ async function timed(label, fn) {
   }
 }
 
-function run(cmd, args, cwd) {
+function run(cmd, args, cwd, onStderr) {
   return new Promise((resolve, reject) => {
     cp.execFile(cmd, args, { cwd, maxBuffer: 256 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
@@ -30,6 +30,7 @@ function run(cmd, args, cwd) {
         e.code = err.code;
         reject(e);
       } else {
+        if (onStderr && stderr) onStderr(stderr);
         resolve(stdout);
       }
     });
@@ -178,8 +179,11 @@ async function runPrflow(root, base, head, mode = [], format = 'html', ticket = 
   if (ticket.url) args.push('--ticket-url', ticket.url);
   if (ticket.hint) args.push('--ticket-from', ticket.hint);
   const bin = prflowPath();
+  // Each stage's time goes to the log, so a slow run shows where it spent it.
+  args.push('--timings');
+  const stages = text => { if (log) for (const l of text.trim().split('\n')) log.appendLine(`    ${l}`); };
   try {
-    return await run(bin, args, root);
+    return await run(bin, args, root, stages);
   } catch (e) {
     if (e.code === 'ENOENT') {
       throw new Error(`Could not find the prflow binary (${bin}). This copy of the extension has none bundled for ${process.platform}-${process.arch}. Install prflow with "cargo install --path ." or set "prflow.path" in settings.`);
@@ -196,8 +200,16 @@ async function runPrflow(root, base, head, mode = [], format = 'html', ticket = 
  * answers to a file for `prflow --links`. Returns null when it could not answer.
  * Only valid when the analysed code is the code on disk.
  */
-async function editorLinks(root, base, patient = false, exact = false) {
-  const queries = JSON.parse(await timed('prflow: list lookups', () => runPrflow(root, base, null, ['--emit-queries'], 'html', {}, exact)));
+async function editorLinks(root, base, patient = false, exact = false, ticket = {}, onReport = null) {
+  // With onReport, the same run also writes the report matched by name, to show while the editor answers.
+  const reportFile = onReport ? path.join(os.tmpdir(), `prflow-first-${process.pid}-${Date.now()}.html`) : '';
+  const mode = reportFile ? ['--emit-queries', '--format', 'html', '-o', reportFile] : ['--emit-queries'];
+  const queries = JSON.parse(await timed('prflow: list lookups', () => runPrflow(root, base, null, mode, 'html', ticket, exact)));
+  if (reportFile) {
+    const html = fs.readFileSync(reportFile, 'utf8');
+    fs.unlink(reportFile, () => {});
+    onReport(html, queries.refs.length > 0 || queries.defs.length > 0);
+  }
   if (!queries.refs.length && !queries.defs.length) return null;
   const budgetMs = 1000 * vscode.workspace.getConfiguration('prflow').get('lookupBudgetSeconds', 20);
   const deadline = Date.now() + budgetMs;
@@ -359,12 +371,26 @@ async function reviewCheckout(root, review) {
   const lockChanged = !(await gitSucceeds(root, ['diff', '--quiet', 'HEAD', review.ref, '--', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock']));
 
   const label = detached ? from.slice(0, 10) : from;
+  // A branch of this repository is checked out by name, so you can run, commit and push on it.
+  // A fork's has no branch here, so its commit is checked out without one.
+  const branch = review.branch || '';
+  let how = `The pull request's commit is checked out without moving any of your branches.`;
+  let ff = false;
+  if (branch) {
+    const local = await gitSucceeds(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+    if (!local) how = `A local branch ${branch} is created from the pull request and checked out.`;
+    else if (await gitSucceeds(root, ['diff', '--quiet', `refs/heads/${branch}`, review.ref])) how = `Your branch ${branch} is checked out; it matches the pull request.`;
+    else if (await gitSucceeds(root, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, review.ref])) {
+      ff = true;
+      how = `Your branch ${branch} is checked out and fast-forwarded to the pull request's latest commit.`;
+    } else how = `Your branch ${branch} is checked out as it is: it has commits the pull request does not, so the report shows your copy.`;
+  }
   const detail = [
     changes ? `Your ${changes} changed file${changes === 1 ? '' : 's'} will be stashed as "prflow: before reviewing #${review.number}" and restored when you return.` : 'You have no uncommitted changes, so nothing is stashed.',
-    `The pull request's commit is checked out without moving any of your branches. Use "Return to ${label}" in the report to go back.`,
+    `${how} Use "Return to ${label}" in the report to go back.`,
     lockChanged ? 'This pull request changes the lockfile. Links may be off until you install dependencies.' : '',
   ].filter(Boolean).join('\n\n');
-  const answer = await vscode.window.showWarningMessage(`Switch to pull request #${review.number} for exact links?`, { modal: true, detail }, 'Switch');
+  const answer = await vscode.window.showWarningMessage(`Switch to ${branch || `pull request #${review.number}`} for exact links?`, { modal: true, detail }, 'Switch');
   if (answer !== 'Switch') return null;
 
   let stash = '';
@@ -372,17 +398,23 @@ async function reviewCheckout(root, review) {
     await run('git', ['stash', 'push', '-m', `prflow: before reviewing #${review.number} (was on ${label})`], root);
     stash = (await run('git', ['rev-parse', 'stash@{0}'], root)).trim();
   }
-  const undo = { from, label, stash, number: review.number };
+  const undo = { from, label, stash, number: review.number, to: branch };
   // Record it before switching, so it survives a crash or a closed window.
   await workspaceState.update(RETURN_KEY, undo);
   try {
-    await run('git', ['checkout', '--quiet', '--detach', review.ref], root);
+    if (!branch) await run('git', ['checkout', '--quiet', '--detach', review.ref], root);
+    else if (!(await gitSucceeds(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]))) {
+      await run('git', ['switch', '--quiet', '--create', branch, '--track', `origin/${branch}`], root);
+    } else {
+      await run('git', ['switch', '--quiet', branch], root);
+      if (ff) await run('git', ['merge', '--quiet', '--ff-only', review.ref], root);
+    }
   } catch (e) {
     if (stash) await gitSucceeds(root, ['stash', 'pop', '--quiet']);
     await workspaceState.update(RETURN_KEY, undefined);
     throw new Error(`Could not check out #${review.number}; nothing was changed. ${e.message}`);
   }
-  if (log) log.appendLine(`checked out #${review.number} for review; was on ${label}${stash ? `, changes stashed as ${stash.slice(0, 10)}` : ''}`);
+  if (log) log.appendLine(`checked out ${branch || `#${review.number}`} for review; was on ${label}${stash ? `, changes stashed as ${stash.slice(0, 10)}` : ''}`);
   return undo;
 }
 
@@ -441,15 +473,15 @@ async function githubGraphql(query, variables, interactive = false) {
 
 const DETAILS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-    id title body createdAt author { login } headRefOid reviewDecision changedFiles
+    id title body bodyHTML createdAt author { login } headRefOid reviewDecision changedFiles
     viewerLatestReview { submittedAt state commit { oid } }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
-    comments(last: 40) { nodes { body createdAt url author { login } } }
-    reviews(last: 40) { nodes { body state submittedAt url author { login } } }
+    comments(last: 40) { nodes { body bodyHTML createdAt url author { login } } }
+    reviews(last: 40) { nodes { body bodyHTML state submittedAt url author { login } } }
     reviewThreads(first: 100) { nodes {
       id isResolved isOutdated viewerCanResolve viewerCanUnresolve path line startLine
-      comments(first: 30) { nodes { databaseId body createdAt url author { login } } }
+      comments(first: 30) { nodes { databaseId body bodyHTML createdAt url author { login } } }
     } }
   } }
 }`;
@@ -493,10 +525,10 @@ async function prDetails(pr) {
     page = next.pageInfo;
   }
   const discussion = [
-    ...nodes(p.comments).map(c => ({ author: login(c.author), at: c.createdAt, body: c.body || '', url: c.url })),
+    ...nodes(p.comments).map(c => ({ author: login(c.author), at: c.createdAt, body: c.body || '', html: c.bodyHTML || '', url: c.url })),
     // A review shows here for its verdict or its overall comment; its line comments are threads.
     ...nodes(p.reviews).filter(r => r.state !== 'PENDING' && (r.body || r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED'))
-      .map(r => ({ author: login(r.author), at: r.submittedAt, body: r.body || '', url: r.url, state: r.state })),
+      .map(r => ({ author: login(r.author), at: r.submittedAt, body: r.body || '', html: r.bodyHTML || '', url: r.url, state: r.state })),
   ].sort((x, y) => String(x.at).localeCompare(String(y.at)));
   const mine = p.viewerLatestReview;
   return {
@@ -504,7 +536,7 @@ async function prDetails(pr) {
     headOid: p.headRefOid,
     decision: p.reviewDecision || '',
     checks: (last && last.commit.statusCheckRollup && last.commit.statusCheckRollup.state) || '',
-    description: { title: p.title || '', author: login(p.author), at: p.createdAt || '', body: p.body || '' },
+    description: { title: p.title || '', author: login(p.author), at: p.createdAt || '', body: p.body || '', html: p.bodyHTML || '' },
     discussion,
     lastReview: mine && mine.state !== 'PENDING' && mine.commit ? { oid: mine.commit.oid, at: mine.submittedAt || '', state: mine.state } : null,
     viewed: files.filter(f => f.viewerViewedState === 'VIEWED').map(f => f.path),
@@ -514,7 +546,7 @@ async function prDetails(pr) {
       id: t.id, path: t.path, line: t.line, startLine: t.startLine || 0, resolved: t.isResolved, outdated: t.isOutdated,
       canResolve: !!t.viewerCanResolve, canUnresolve: !!t.viewerCanUnresolve,
       url: t.comments.nodes[0].url, replyTo: t.comments.nodes[0].databaseId,
-      comments: nodes(t.comments).map(c => ({ author: login(c.author), at: c.createdAt, body: c.body })),
+      comments: nodes(t.comments).map(c => ({ author: login(c.author), at: c.createdAt, body: c.body, html: c.bodyHTML || '' })),
     })),
   };
 }
@@ -780,6 +812,9 @@ async function showReport(view) {
   const { root, title, defaultNote } = view;
   const defaultBase = view.base;
   let base = view.base, head = view.head, note = view.note || '', undo = null, patient = false;
+  // Switched to this pull request earlier (from the sidebar, or before a reload): offer the way back here.
+  const saved = workspaceState.get(RETURN_KEY);
+  if (saved && view.pr && saved.number === view.pr.number) undo = saved;
   const reviewKey = `prflow.reviewed.${view.key || title}`;
   const pendingKey = `prflow.pending.${view.key || title}`;
   // Latest state of the pull request on GitHub, and whether only the changes since your review are shown.
@@ -823,7 +858,8 @@ async function showReport(view) {
   // Mermaid ships with the extension, so diagrams need no network.
   const mermaid = panel.webview.asWebviewUri(vscode.Uri.joinPath(media, 'mermaid.min.js'));
 
-  const analyse = async (format = 'html') => {
+  // onFirst gets the report matched by name as soon as it exists, while the editor still answers lookups.
+  const analyse = async (format = 'html', onFirst = null) => {
     if (commit) {
       // One commit against its parent. That code is not what is on disk, so links are matched by name.
       return timed(`prflow for commit ${commit.slice(0, 8)}`, () => runPrflow(root, `${commit}^`, commit, [], format, ticket));
@@ -836,38 +872,78 @@ async function showReport(view) {
     }
     // The editor can only answer for the code on disk, which is what is analysed when `head` is null.
     const useEditor = !head && vscode.workspace.getConfiguration('prflow').get('exactReferences', true);
-    let links = null;
+    let links = null, named = null;
     if (useEditor) {
       try {
-        links = await editorLinks(root, from, patient, exact);
+        links = await editorLinks(root, from, patient, exact, ticket, onFirst && ((html, pending) => {
+          named = html;
+          if (pending) onFirst(html);
+        }));
       } catch (e) {
         if (log) log.appendLine(`editor: lookups failed (${e.message || e}); using name matching`);
       }
     }
+    // Without editor answers the second run would only repeat the first.
+    if (!links && named) return named;
     try {
       return await timed(`prflow against ${from.slice(0, 40)}${links ? ' with editor links' : ''}`, () => runPrflow(root, from, head, links ? ['--links', links] : [], format, ticket, exact));
     } finally {
       if (links) fs.unlink(links, () => {});
     }
   };
+  // Only the latest render may paint: a slower, older one must not replace a newer report.
+  let renders = 0;
+  // Where the reader is in the page, reported by it, so the report with exact links can open at the same place.
+  let viewState = null;
+  // A report with exact links held back because the reader was typing or had a diagram open full-window.
+  let waiting = null;
   const render = async () => {
-    details = null;
-    if (view.pr) {
-      try {
-        details = await timed('pull request state', () => prDetails(view.pr));
-      } catch (e) {
+    const seq = ++renders;
+    waiting = null;
+    viewState = null;
+    // The pull request's state on GitHub is fetched while prflow runs.
+    const state = view.pr
+      ? timed('pull request state', () => prDetails(view.pr)).catch(e => {
         // Show the report without checks, conversations and the rest.
         if (log) log.appendLine(`pull request state: ${e.message || e}`);
-      }
+        return null;
+      })
+      : Promise.resolve(null);
+    // Changes since your review need your last review before anything is analysed.
+    if (since) {
+      details = await state;
+      if (!(details && details.lastReview)) since = false;
+    }
+    // The first look does not wait for GitHub: without its state yet, it shows no checks or conversations.
+    let arrived = false, early = null;
+    state.then(v => { arrived = true; early = v; });
+    let shown = false;
+    const html = await analyse('html', async first => {
+      if (seq !== renders) return;
+      details = arrived ? early : null;
+      await paint(first, 'first');
+      shown = true;
+    });
+    const got = await state;
+    if (seq !== renders) return;
+    details = got;
+    if (log && view.pr) log.appendLine(`viewed sync: ${!details ? 'off, no pull request state' : !details.filesComplete ? 'off, too many files' : !wholePr() ? 'off, not the whole pull request against its target' : `on, ${details.viewed.length} of ${details.filesTotal} files viewed`}`);
+    await paint(html, shown ? 'upgrade' : 'full');
+    if (view.pr) await markSeen(view.pr);
+  };
+  /**
+   * Put a report in the panel. 'first' is matched by name while exact links are on their way; 'upgrade' replaces it
+   * at the reader's place, or waits behind a button while they are typing or have a diagram open full-window.
+   */
+  const paint = async (html, how) => {
+    if (how === 'upgrade' && viewState && viewState.busy) {
+      waiting = html;
+      panel.webview.postMessage({ type: 'linksReady' });
+      return;
     }
     const last = details && details.lastReview;
-    if (since && !last) since = false;
-    if (log && view.pr) log.appendLine(`viewed sync: ${!details ? 'off, no pull request state' : !details.filesComplete ? 'off, too many files' : !wholePr() ? 'off, not the whole pull request against its target' : `on, ${details.viewed.length} of ${details.filesTotal} files viewed`}`);
-    const html = await analyse();
     const day = iso => { const d = new Date(iso); return isNaN(d) ? '' : ` on ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`; };
     let extra = note ? ` <span class="note">${escapeHtml(note)}</span>` : '';
-    if (undo) extra += ` <button data-post="return" data-lock>Return to ${escapeHtml(undo.label)}</button>`;
-    else if (head && view.review) extra += ' <button data-post="checkout" data-lock title="You are on a different branch, so links are matched by name. This stashes your changes and switches your files to this pull request, so the editor can resolve links exactly. A button here switches you back.">Switch to this pull request\'s code for exact links</button>';
     if (since) {
       extra = ` <span class="note">Showing only what changed since your review${day(last.at)}.${sinceExact ? ' The branch was rewritten since then, so this compares directly with the commit you reviewed and can include changes that came in from the target branch.' : ''}</span> <button data-post="since" data-lock>Show the whole pull request</button>${extra}`;
     } else if (last && last.oid !== view.pr.headOid) {
@@ -883,6 +959,7 @@ async function showReport(view) {
       extra += ` <select data-post="commit" aria-label="Commit to show"><option value="">All ${commits.length} commits</option>${options}</select>`;
     }
     extra += ' <button data-post="copy" title="Copies the report as Markdown, for a pull request description or comment">Copy summary as Markdown</button>';
+    if (how === 'first') extra += ' <span class="note">Links are matched by name for now; exact links from the editor follow in a moment.</span>';
     const host = JSON.stringify({
       // Ticks made in earlier sessions for this pull request or branch.
       reviewed: workspaceState.get(ticksKey(), {}), prUrl: view.prUrl || '',
@@ -891,20 +968,16 @@ async function showReport(view) {
       description: details ? details.description : null, discussion: details ? details.discussion : [],
       viewed: details ? details.viewed : [], viewedTotal: details ? details.filesTotal : 0,
       syncViewed: !!(details && details.filesComplete && wholePr()),
+      restore: how.startsWith('upgrade') ? viewState : null,
+      // The report header offers the switch to this pull request's branch, or the way back.
+      switchTo: !undo && head && view.review ? (view.review.branch || `#${view.review.number}`) : '',
+      returnTo: undo ? undo.label : '',
     }).replace(/</g, '\\u003c');
     panel.webview.html = html
       .replace('<body>', '<body>\n' + (since ? `<div class="hostbar">${extra}</div>` : targetBar(base, defaultBase, defaultNote, branches, extra)))
       .replace('<script type="module">', `<script>window.__prflowHost = ${host};</script>\n<script src="${mermaid}"></script>\n<script type="module">`);
-    if (view.pr) await markSeen(view.pr);
   };
   const withProgress = (text, fn) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `PR Flow: ${text}` }, fn);
-
-  try {
-    await render();
-  } catch (e) {
-    panel.dispose();
-    throw e;
-  }
 
   // Keep track of open reports, for "Show in PR Flow" from the editor.
   const entry = { panel, root };
@@ -934,7 +1007,13 @@ async function showReport(view) {
   panel.webview.onDidReceiveMessage(async msg => {
     if (!msg) return;
     try {
-      if (msg.type === 'base' && typeof msg.value === 'string') {
+      if (msg.type === 'viewState' && msg.value && typeof msg.value === 'object') {
+        viewState = { y: Number(msg.value.y) || 0, current: typeof msg.value.current === 'string' ? msg.value.current : null, busy: !!msg.value.busy };
+      } else if (msg.type === 'upgrade' && waiting) {
+        const html = waiting;
+        waiting = null;
+        await paint(html, 'upgrade-now');
+      } else if (msg.type === 'base' && typeof msg.value === 'string') {
         await withProgress(`comparing against ${msg.value}`, async () => {
           if (msg.value.startsWith('origin/')) {
             const name = msg.value.slice('origin/'.length);
@@ -950,7 +1029,7 @@ async function showReport(view) {
         if (done) {
           undo = done;
           head = null;
-          note = `Checked out for review.`;
+          note = `Switched to ${done.to || 'the pull request\'s commit'} for review.`;
           patient = true;
         }
         await withProgress(done ? `resolving links for #${view.review.number}` : 'refreshing', render);
@@ -1054,6 +1133,14 @@ async function showReport(view) {
       render().catch(() => {});
     }
   });
+
+  // Loaded last, so the page's messages are heard from its first look on, while exact links are still coming.
+  try {
+    await render();
+  } catch (e) {
+    panel.dispose();
+    throw e;
+  }
 }
 
 const SEEN_KEY = 'prflow.seen';
@@ -1080,18 +1167,19 @@ async function offerReturn() {
     return;
   }
   const current = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], root)).trim();
-  if (current !== 'HEAD') {
+  if (current !== (undo.to || 'HEAD')) {
     // Already back on a branch by other means; just forget the bookmark.
     await workspaceState.update(RETURN_KEY, undefined);
     if (undo.stash && log) log.appendLine(`note: changes stashed before reviewing #${undo.number} may still be in "git stash list"`);
     return;
   }
   const answer = await vscode.window.showInformationMessage(
-    `PR Flow: you are still on the review checkout of #${undo.number}.`, `Return to ${undo.label}`, 'Stay here');
+    `PR Flow: you are still on ${undo.to || 'the review checkout'} for reviewing #${undo.number}.`, `Return to ${undo.label}`, 'Stay here');
   if (answer === `Return to ${undo.label}`) await reviewReturn(root, undo);
 }
 
-async function openPr(root, owner, repo, pr) {
+/** Fetch what is missing or stale of a pull request's two branches. */
+async function fetchPrRefs(root, owner, repo, pr) {
   // Fetch only what is missing or stale: GitHub already told us which commits the PR points at.
   const sameRepo = pr.headRepository && pr.headRepository.nameWithOwner.toLowerCase() === `${owner}/${repo}`.toLowerCase();
   const head = sameRepo ? `origin/${pr.headRefName}` : `refs/prflow/pr-${pr.number}`;
@@ -1115,6 +1203,19 @@ async function openPr(root, owner, repo, pr) {
   } else if (log) {
     log.appendLine(`${new Date().toLocaleTimeString()}  git fetch: skipped, both branches are up to date`);
   }
+  return { sameRepo, head, headRef, baseRef, localSha };
+}
+
+// Pull requests being opened right now. A second click on one waits for that load instead of starting another.
+const opening = new Map();
+function openPr(root, owner, repo, pr) {
+  const key = `${root}#${pr.number}`;
+  if (!opening.has(key)) opening.set(key, openPrNow(root, owner, repo, pr).finally(() => opening.delete(key)));
+  return opening.get(key);
+}
+
+async function openPrNow(root, owner, repo, pr) {
+  const { sameRepo, head, headRef, baseRef, localSha } = await fetchPrRefs(root, owner, repo, pr);
 
   let base = `origin/${pr.baseRefName}`;
   if (vscode.workspace.getConfiguration('prflow').get('alwaysAskBase', false)) {
@@ -1161,8 +1262,19 @@ async function openPr(root, owner, repo, pr) {
         fetch: [sameRepo ? `+refs/heads/${pr.headRefName}:${headRef}` : `+refs/pull/${pr.number}/head:${head}`, `+refs/heads/${pr.baseRefName}:${baseRef}`],
       },
       branch: pr.headRefName, ticketHint: `${pr.headRefName} ${pr.title}`, prBody: pr.body || '',
-      review: target ? { number: pr.number, ref: headRef } : null,
+      review: target ? { number: pr.number, ref: headRef, branch: sameRepo ? pr.headRefName : '' } : null,
     }));
+}
+
+/** Sidebar: switch to a pull request's branch (stashing your changes), then show its report with exact links. */
+async function switchToPr(item) {
+  if (!item || !item.prArgs) return;
+  const [root, owner, repo, pr] = item.prArgs;
+  const { sameRepo, headRef } = await fetchPrRefs(root, owner, repo, pr);
+  const done = await reviewCheckout(root, { number: pr.number, ref: headRef, branch: sameRepo ? pr.headRefName : '' });
+  if (!done) return;
+  if (prList) prList.refresh();
+  await openPr(root, owner, repo, pr);
 }
 
 async function reviewPr() {
@@ -1202,8 +1314,11 @@ class PrList {
   getTreeItem(item) {
     return item;
   }
-  prItem(root, repo, pr) {
+  prItem(root, repo, pr, branch = '') {
     const item = new vscode.TreeItem(`#${pr.number} ${pr.title}`);
+    // The switch icon shows on pull requests whose branch you are not on.
+    item.contextValue = pr.headRefName === branch ? 'pr-current' : 'pr';
+    item.prArgs = [root, repo.owner, repo.repo, pr];
     // Opened here before, and the pull request has moved on since.
     const seen = workspaceState.get(SEEN_KEY, {})[seenId(repo.owner, repo.repo, pr.number)];
     const moved = !!seen && seen !== pr.headRefOid;
@@ -1232,6 +1347,7 @@ class PrList {
     if (this.showAll) {
       wanted.push(['All open', '']);
     } else {
+      wanted.push(['My pull requests', 'author:@me']);
       wanted.push(['Awaiting my review', 'review-requested:@me']);
       wanted.push(['Already reviewed by me', 'reviewed-by:@me -author:@me']);
     }
@@ -1256,7 +1372,20 @@ class PrList {
       if (!prs.length) return;
       const group = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.Expanded);
       group.description = String(prs.length);
-      group.children = prs.map(pr => this.prItem(root, repo, pr));
+      group.children = prs.map(pr => this.prItem(root, repo, pr, branch));
+      // Your own pull requests: one folder for those ready for review, one for drafts (folded).
+      if (filter === 'author:@me') {
+        group.children = [['Ready for review', false, 'git-pull-request'], ['Drafts', true, 'git-pull-request-draft']].map(([name, draft, icon]) => {
+          const mine = prs.filter(pr => !!pr.isDraft === draft);
+          if (!mine.length) return null;
+          const folder = new vscode.TreeItem(name, draft ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
+          folder.id = `mine-${draft ? 'drafts' : 'ready'}`;
+          folder.iconPath = new vscode.ThemeIcon(icon);
+          folder.description = String(mine.length);
+          folder.children = mine.map(pr => this.prItem(root, repo, pr, branch));
+          return folder;
+        }).filter(Boolean);
+      }
       groups.push(group);
     });
     this.setState(groups.length ? 'list' : this.showAll ? 'emptyAll' : 'emptyMine');
@@ -1278,8 +1407,13 @@ async function currentBranch() {
     base = await pickBase(root, base && base !== 'origin/HEAD' ? base : '', 'default branch');
     if (!base) return;
   }
-  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'PR Flow: analysing the working tree' },
-    () => showReport({ root, title: 'Branch flow', key: `branch-${branch || 'detached'}`, branch, base, head: null, defaultNote: 'default branch' }));
+  const key = `${root}#branch`;
+  if (!opening.has(key)) {
+    opening.set(key, vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'PR Flow: analysing the working tree' },
+      () => showReport({ root, title: 'Branch flow', key: `branch-${branch || 'detached'}`, branch, base, head: null, defaultNote: 'default branch' }))
+      .finally(() => opening.delete(key)));
+  }
+  await opening.get(key);
 }
 
 /** From the editor: show the changed symbol under the cursor in the open report. */
@@ -1338,6 +1472,7 @@ function activate(context) {
       await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
       list.refresh();
     })),
+    vscode.commands.registerCommand('prflow.switchToPr', item => guarded(() => switchToPr(item))()),
     vscode.commands.registerCommand('prflow.openPr', (root, owner, repo, pr) => guarded(() => openPr(root, owner, repo, pr))()),
     vscode.authentication.onDidChangeSessions(e => { if (e.provider.id === 'github') list.refresh(); }));
   guarded(offerReturn)();

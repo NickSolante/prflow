@@ -5,7 +5,7 @@ Runs prflow on a pull request and shows the interactive report inside VS Code.
 ## Use
 
 1. Open a repository whose `origin` remote is on GitHub.
-2. Click the **PR Flow** icon in the activity bar. The sidebar groups pull requests into the one for your current branch, those awaiting your review, and those you have already reviewed. The buttons at its top switch to all open pull requests, analyse the current branch's working tree, or refresh. The icon carries a count of the pull requests awaiting your review, checked every five minutes while the window is in use, and a pull request that has new commits since you last opened its report here is marked "new commits".
+2. Click the **PR Flow** icon in the activity bar. The sidebar groups pull requests into the one for your current branch, your own (in **Ready for review** and **Drafts** folders), those awaiting your review, and those you have already reviewed. The buttons at its top switch to all open pull requests, analyse the current branch's working tree, or refresh. The icon carries a count of the pull requests awaiting your review, checked every five minutes while the window is in use, and a pull request that has new commits since you last opened its report here is marked "new commits".
 3. Click a pull request. It is compared against the branch it wants to merge into.
 
 The report opens in a panel. The bar at its top shows the target branch; choose another from the dropdown to re-run against that branch instead. Clicking a line number or "Open in editor" opens that file beside it.
@@ -19,7 +19,10 @@ The first run asks you to sign in to GitHub through VS Code. The extension fetch
 ## Working through a report
 
 - **Tick symbols off** with the box beside each one, or press `x`. Progress is kept per pull request or branch. A tick is dropped if that symbol's code changes later, so new commits bring it back.
-- **Keys:** `j` and `k` move through the symbols, `n` jumps to the next unreviewed one, `x` marks the current one.
+- **Keys:** `j` and `k` move through the symbols, `n` jumps to the next unreviewed one, `x` marks the current one, `b` goes back, `]` and `[` step between the changes in the open symbol.
+- **Large symbols** open at their first change. Unchanged stretches longer than a few lines fold into a row: click the count to open it all, **↓ 20** to continue after the change above, or **↑ 20** to go back from the change below. A symbol with several changes has a bar above its code to step between them.
+- **Back.** After following a name out of the code panel (a Calls or Called by link, or a name at the end of a line), **← name** in the code panel returns to where you were. Each symbol's code reopens scrolled where you left it.
+- **Open on GitHub** at the top opens the pull request in your browser.
 - **Open diff** in the code panel opens VS Code's side-by-side diff of that file, at that symbol.
 - **Copy summary as Markdown** in the top bar puts the report on the clipboard, for a pull request description or comment.
 - **Hide reviewed** leaves only what you have not ticked, which after new commits is exactly what changed since your last look. Those symbols are also marked "changed since your review".
@@ -30,10 +33,10 @@ The first run asks you to sign in to GitHub through VS Code. The extension fetch
   - **Suggest a change** puts the covered lines into a suggestion block, which the author can accept with one click on GitHub.
 - **Your review**, near the top of the report, lists the comments waiting, each with **Edit** and **Remove**, and has **Submit comments**, **Approve** and **Request changes**. Submitting posts everything at once, as one review with one notification.
 - **Existing conversations** on the pull request appear under the lines they are about, with **Reply** and **Resolve conversation**. Resolved ones are folded, and symbols show how many are still open.
-- **Description and comments.** A fold near the top holds the pull request's description, its general comments and each reviewer's verdict, with a box to add a comment on the pull request as a whole. Text is shown as written, without Markdown formatting.
+- **Description and comments.** A fold near the top holds the pull request's description, its general comments and each reviewer's verdict, with a box to add a comment on the pull request as a whole. Markdown is shown as GitHub renders it (headings, tables, code, task lists, images, links), filtered again in the report so nothing in it can run or act for you. Line conversations under the code are rendered the same way. **Full window** on that fold opens the description and comments across the whole window, at a comfortable reading width, with the comment box still there.
 - **Viewed on GitHub.** When every changed symbol in a file is ticked, the file is marked Viewed on GitHub; unticking one clears it. Files already marked Viewed there arrive ticked. This applies while the whole pull request is shown against its own target. Files with no symbols, such as JSON or Markdown, and files where only imports changed have nothing to tick, so they are never marked. Each update is logged in the PR Flow output. Ticks you made before this version are sent the next time you change a tick in that file.
 - **Show only changes since my review** in the top bar appears when the pull request has moved on since the last review you submitted. It narrows the report to what changed after that review; **Open diff** then compares with the commit you reviewed. Ticks in this view are kept apart from the whole pull request's. If the branch was rewritten since your review the bar says so, because the comparison can then include changes that came in from the target branch.
-- **Tests to run.** Each flow lists the test files that refer directly to its changed code, whether or not the pull request changed them, with **Run** and **Copy command**. The command is worked out per file: Jest, Vitest or Mocha from the nearest `package.json` (through pnpm, yarn or npx), `pytest`, `go test` or `cargo test`. Set `prflow.testCommand` if your project needs something else, such as a separate config for end-to-end tests. Running asks first when the pull request's code is not what you have checked out.
+- **Tests to run.** Each flow lists the test files that refer directly to its changed code, whether or not the pull request changed them, with **Run** and **Copy command**. Click a test file's name to open it beside the report, at the line where it first refers to the change. The command is worked out per file: Jest, Vitest or Mocha from the nearest `package.json` (through pnpm, yarn or npx), `pytest`, `go test` or `cargo test`. Set `prflow.testCommand` if your project needs something else, such as a separate config for end-to-end tests. Running asks first when the pull request's code is not what you have checked out.
 - **Checks and review state** are shown in the header, with a link to the checks.
 - **New commits.** While a report is open the extension looks every 90 seconds for new commits on the pull request and offers to reload.
 - **Show in PR Flow.** Right-click in the editor to jump from a line to its symbol in the open report.
@@ -41,7 +44,7 @@ The first run asks you to sign in to GitHub through VS Code. The extension fetch
 - **Commits** in the top bar shows one commit at a time against its parent. Links in that view are matched by name.
 - **Ticket.** An issue key in the branch name or the pull request title, such as `ABC-123`, is shown in the header as a link. Where it links to is worked out from, in order: the `prflow.ticketUrl` setting, the repository's GitHub autolinks, and a tracker link found in the pull request description or recent commit messages (remembered for next time). If none of those gives an answer the key is shown without a link.
 - **Dependencies** can be drawn as the whole flow, around the selected symbol, or as one box per file. Clicking a file box shows that file's symbols and what touches them.
-- **Full window** beside a diagram's tabs opens it across the whole window, shrunk to fit, with **Actual size** to see it full size. Selecting a box or arrow there closes it and shows the code.
+- **Full window** beside a diagram's tabs opens it across the whole window. Drag or scroll to move around, pinch or Ctrl/⌘-scroll to zoom (or **−**, **+**, and **Fit** to see all of it). Selecting a box or arrow there closes it and shows the code.
 - **Fold a flow** by clicking its heading.
 
 ## Exact links
@@ -52,19 +55,21 @@ When you are on the pull request's branch (or you run it on the current branch),
 - A call through an interface or abstract method also links to its implementations (up to six), found by the language server.
 - Unsaved edits are seen by the language server but not by prflow, so save first.
 - Lookups stop after `prflow.lookupBudgetSeconds` (default 20); anything not answered by then is left unlinked.
+- The report appears first with links matched by name, then switches to exact links a moment later, at the same place and with your ticks. If you are writing a comment or have a diagram open full-window, it waits for you to click **Show them**.
+- **View → Output → PR Flow** logs how long each step took, prflow's own stages included.
 - For a pull request you have not checked out, references are matched by name, or by a SCIP index if `prflow.scipIndex` is set.
 
-### Checking out a pull request for exact links
+### Switching to a pull request's branch
 
-A report for a pull request you have not checked out has a **Switch to this pull request's code for exact links** button in its top bar. After you confirm, the extension:
+Exact links need the pull request's code on disk. A report for a pull request you are not on has a **Switch to `branch`** button at the top, and each pull request in the sidebar has a branch icon (also on its right-click menu) that does the same and then opens the report. After you confirm, the extension:
 
 1. stashes your uncommitted changes as `prflow: before reviewing #N`, if you have any;
-2. checks out the pull request's commit without moving any of your branches (a detached HEAD);
+2. checks out the pull request's branch by name, so you can run, commit and push there: it creates a local branch tracking `origin` if you have none, fast-forwards yours if it is only behind, and leaves it alone if it has commits of its own (the dialog says which). A pull request from a fork has no branch here, so its commit is checked out without one;
 3. re-runs the report with the editor resolving references.
 
-**Return to `your-branch`** in the same bar checks out where you were and restores the stash.
+**Return to `your-branch`** at the top of the report switches back and restores the stash.
 
-It refuses to switch while files are unsaved or a merge or rebase is in progress, and refuses to return while the review checkout has uncommitted changes. If the lockfile differs it warns that links may be off until you install dependencies. If VS Code is closed mid-review, it offers the way back the next time the window opens; the stash is also findable by name in `git stash list`.
+It refuses to switch while files are unsaved or a merge or rebase is in progress, and refuses to return while there are uncommitted changes. If the lockfile differs it warns that links may be off until you install dependencies. If VS Code is closed mid-review, it offers the way back the next time the window opens; the stash is also findable by name in `git stash list`.
 
 ## If it feels slow
 
@@ -100,7 +105,7 @@ To make a `.vsix` that works on its own:
 This builds prflow for the machine you run it on, bundles it, and writes `prflow-<platform>-<version>.vsix`. Anyone on the same kind of machine (for example another Apple Silicon Mac) can install that one file and needs neither Rust nor a separate prflow install:
 
 ```sh
-code --install-extension prflow-darwin-arm64-0.12.3.vsix
+code --install-extension prflow-darwin-arm64-0.12.4.vsix
 ```
 
 Ready-made `.vsix` files for Apple Silicon and Intel Macs and for Linux are on the GitHub releases page.

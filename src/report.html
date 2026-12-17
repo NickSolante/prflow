@@ -94,11 +94,18 @@ details.flow>summary p{margin:.25rem 0 0 1.2rem;color:var(--muted)}
 #full::backdrop{background:rgb(0 0 0/.55)}
 #full[open]{display:flex;flex-direction:column}
 #full header{display:flex;align-items:center;gap:1rem;padding:.6rem 1rem;border-bottom:1px solid var(--line);font-weight:600}
-#full header button{margin-left:auto;border:1px solid var(--line);border-radius:6px;padding:.25rem .8rem;font-weight:400}
+#full header .hint{margin-left:auto;font-weight:400;font-size:.82rem;color:var(--muted)}
+#full header button{border:1px solid var(--line);border-radius:6px;padding:.25rem .8rem;font-weight:400;white-space:nowrap}
+@media (max-width:1000px){#full header .hint{display:none}#full header button:first-of-type{margin-left:auto}}
+#full header .zoom{min-width:2.2rem}
 #full .view{flex:1;min-height:0;display:flex;flex-direction:column;padding:1rem}
-#full .diagram{flex:1;min-height:0;overflow:auto}
-#full.fit .diagram svg{max-width:100%;max-height:100%}
-#full header button+button{margin-left:0}
+#full.reading header .hint,#full.reading header .zoom{display:none}
+#full.reading header button{margin-left:auto}
+#full.reading>details{flex:1;min-height:0;overflow:auto;margin:0;padding:1.5rem max(1.5rem,calc((100% - 52rem) / 2));border:0;border-radius:0}
+#full.reading>details>summary{display:none}
+#full .diagram{flex:1;min-height:0;overflow:hidden;padding:0;cursor:grab;touch-action:none}
+#full .diagram.dragging{cursor:grabbing}
+#full .diagram svg{display:block;width:100%;height:100%}
 .view>.note{margin:0 0 .9rem;font-size:.84rem}
 .diagram{min-height:16rem;border:1px solid var(--line);border-radius:10px;padding:1.25rem;overflow-x:auto;text-align:center;background:var(--bg)}
 .diagram svg{max-width:none}
@@ -128,6 +135,13 @@ details.flow>summary p{margin:.25rem 0 0 1.2rem;color:var(--muted)}
 .ln.add{background:var(--add);border-left-color:var(--addbar)}
 .ln.del{background:var(--del);border-left-color:var(--delbar)}.ln.del .n{color:var(--delbar)}
 .ln.focus{outline:2px solid var(--accent);outline-offset:-2px}
+.ln.hid{display:none}
+.ln.flash{box-shadow:inset 0 0 0 2px var(--accent)}
+.fold{display:flex;align-items:center;gap:.35rem;padding:.1rem .75rem .1rem 4.1rem;background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line);font:.78rem/1.7 var(--ui);color:var(--muted);white-space:normal}
+.fold button{color:var(--accent);padding:0 .45rem;border-radius:4px}.fold button:hover{background:var(--hover)}
+.fold .all{color:var(--muted)}.fold .all:hover{color:var(--accent)}
+.chnav{display:flex;align-items:center;gap:.4rem;padding:.35rem 1.25rem;border-bottom:1px solid var(--line);font-size:.8rem;color:var(--muted);white-space:nowrap}
+.chnav button{border:1px solid var(--line);border-radius:6px;padding:.1rem .5rem;color:var(--accent)}.chnav button:hover{background:var(--hover)}
 .ln .cm{flex:none;width:1.3rem;margin-right:.25rem;text-align:center;border-radius:4px;color:var(--bg);background:var(--accent);font:700 .8rem/1.55 var(--ui);visibility:hidden}
 .ln:hover .cm,.ln .cm:focus-visible{visibility:visible}.ln .cm:hover{text-decoration:none}
 .ln .cm.off{background:none;pointer-events:none}
@@ -150,10 +164,30 @@ details.review>summary{font-weight:600}
 details.review[open]>summary{margin-bottom:.8rem}
 details.cbox[open]>summary{margin-bottom:.6rem}
 .review li.editing{display:block}
+.review summary .wide{float:right;font-weight:400;font-size:.82rem;color:var(--accent)}.review summary .wide:hover{text-decoration:underline}
 .review .cmt{margin:0 0 .8rem;max-width:60rem}.review .cmt p{margin:.2rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+/* Markdown as GitHub rendered it */
+.md{margin:.35rem 0 0;line-height:1.6;overflow-wrap:anywhere;color:var(--fg)}
+.md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
+.cmt .md p,.md p{white-space:normal;margin:.5rem 0}
+.md h1,.md h2,.md h3,.md h4,.md h5,.md h6{font-size:1rem;font-weight:600;margin:1rem 0 .4rem;padding:0;border:0}
+.md h1,.md h2{font-size:1.08rem}
+.md ul,.md ol{margin:.4rem 0;padding-left:1.5rem}.md li{margin:.15rem 0}
+.md li:has(>input[type=checkbox]){list-style:none;margin-left:-1.2rem}
+.md code{font:.85em/1.5 var(--code);background:var(--panel);border-radius:4px;padding:.1em .35em}
+.md pre{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:.6rem .8rem;overflow:auto;white-space:pre}
+.md pre code{background:none;padding:0;font-size:.82rem}
+.md blockquote{margin:.5rem 0;padding:0 .9rem;border-left:3px solid var(--line);color:var(--muted)}
+.md table{width:auto;margin:.5rem 0;border-collapse:collapse}.md th,.md td{border:1px solid var(--line);padding:.3rem .6rem;font-size:.85rem}
+.md img{max-width:100%;height:auto;border-radius:4px}
+.md hr{border:0;border-top:1px solid var(--line);margin:.8rem 0}
+.md details{margin:.4rem 0}.md summary{cursor:pointer}
 .review .who{font-weight:600}
 .runtests{font-size:.84rem;margin:.6rem 0 0}
 .runtests button{color:var(--accent);margin-left:.6rem}.runtests button:hover{text-decoration:underline}
+.runtests .more{margin-left:0}
+a.gh,button.gh{display:inline-block;border:1px solid var(--line);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;color:var(--accent);white-space:nowrap}a.gh:hover,button.gh:hover{background:var(--hover);text-decoration:none}button.gh:disabled{opacity:.6;cursor:default}
+.runtests a.test code{color:var(--accent)}.runtests a.test:hover code{text-decoration:underline}
 .review{margin:1.5rem 0 0;padding:1rem 1.1rem;border:1px solid var(--line);border-radius:10px;font-size:.86rem}
 .review h3{margin:0 0 .6rem}
 .review ul{list-style:none;margin:0 0 .75rem;padding:0;display:grid;gap:.4rem}
@@ -365,6 +399,9 @@ function ask(type, payload) {
 window.addEventListener('message', e => {
   const m = e.data || {};
   if (m.id && waiting[m.id]) { waiting[m.id](m); delete waiting[m.id]; return; }
+  if (m.type === 'linksReady' && !document.querySelector('.banner.links')) {
+    main.prepend(h('div', { class: 'banner links' }, 'Exact links from the editor are ready. Showing them reloads the report, so post or copy a comment you are writing first.', h('button', { 'data-post': 'upgrade', 'data-lock': '' }, 'Show them')));
+  }
   if (m.type === 'prUpdated' && !document.querySelector('.banner')) {
     main.prepend(h('div', { class: 'banner' }, m.text || 'This pull request has changed on GitHub.', h('button', { 'data-post': 'reload', 'data-lock': '' }, 'Reload')));
   }
@@ -548,12 +585,52 @@ function reviewPanel() {
   return h('div', { class: 'review' }, h('h3', {}, 'Your review'), reviewList, reviewSummary, h('div', { class: 'acts' }, buttons, reviewStatus));
 }
 // The pull request's description and the comments that are not tied to a line.
+// ---- Markdown as GitHub rendered it (bodyHTML). GitHub already sanitises it; this page can post reviews,
+// so it is filtered again here to an allow-list of tags and attributes before it is shown.
+const MD_TAGS = new Set(['a', 'abbr', 'b', 'blockquote', 'br', 'code', 'dd', 'del', 'details', 'div', 'dl', 'dt', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'hr', 'i', 'img', 'input', 'ins', 'kbd', 'li', 'ol', 'p', 'pre', 's', 'span', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul']);
+const MD_DROP = new Set(['script', 'style', 'iframe', 'object', 'embed', 'form', 'svg', 'math', 'template', 'link', 'meta', 'base', 'button', 'textarea', 'select', 'video', 'audio', 'source', 'frame', 'frameset', 'noscript']);
+const MD_ATTRS = { a: ['href', 'title'], img: ['src', 'alt', 'title', 'width', 'height'], td: ['align', 'colspan', 'rowspan'], th: ['align', 'colspan', 'rowspan'], ol: ['start'], details: ['open'], input: ['type', 'checked'] };
+function markdown(html) {
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+  const clean = node => {
+    for (const el of [...node.children]) {
+      const tag = el.tagName.toLowerCase();
+      if (MD_DROP.has(tag)) { el.remove(); continue; }
+      clean(el);
+      // Unknown tags (GitHub's g-emoji, for one) keep their text.
+      if (!MD_TAGS.has(tag)) { el.replaceWith(...el.childNodes); continue; }
+      for (const a of [...el.attributes]) {
+        const ok = (MD_ATTRS[tag] || []).includes(a.name);
+        if (!ok) el.removeAttribute(a.name);
+      }
+      if (tag === 'a') {
+        const href = el.getAttribute('href') || '';
+        if (!/^(https?:|mailto:)/i.test(href)) el.removeAttribute('href');
+      }
+      if (tag === 'img' && !/^https:/i.test(el.getAttribute('src') || '')) el.remove();
+      // Task-list boxes show their state but cannot be ticked here.
+      if (tag === 'input') {
+        if (el.getAttribute('type') !== 'checkbox') { el.remove(); continue; }
+        el.setAttribute('disabled', '');
+      }
+    }
+  };
+  const root = doc.body.firstElementChild;
+  clean(root);
+  const out = h('div', { class: 'md' });
+  out.append(...root.childNodes);
+  return out;
+}
+// A comment's body: GitHub's rendering when there is one, else the text as written.
+const commentBody = c => (c.html ? markdown(c.html) : c.body ? h('p', {}, c.body) : null);
+
 function discussionPanel() {
   const d = HOST.description, items = Array.isArray(HOST.discussion) ? HOST.discussion : [];
   if (!d && !items.length) return null;
   const VERDICT = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes', COMMENTED: 'reviewed', DISMISSED: 'review dismissed' };
   const entry = c => h('div', { class: 'cmt' }, h('span', { class: 'who' }, c.author), c.state ? [' ', h('span', {}, VERDICT[c.state] || '')] : null, ' ', h('span', { class: 'note' }, when(c.at)),
-    c.url ? [' ', h('a', { class: 'note', href: c.url }, 'Open on GitHub')] : null, c.body ? h('p', {}, c.body) : null);
+    c.url ? [' ', h('a', { class: 'note', href: c.url }, 'Open on GitHub')] : null, commentBody(c));
   const list = h('div', {}, items.map(entry));
   const count = h('span', {}, plural(items.length, 'comment'));
   const area = h('textarea', { placeholder: 'Comment on the pull request as a whole', 'aria-label': 'Comment on the pull request' });
@@ -578,9 +655,18 @@ function discussionPanel() {
       note.textContent = result.error || 'Could not post the comment.';
     }
   });
-  return h('details', { class: 'review' }, h('summary', {}, 'Description and ', count),
-    d ? h('div', { class: 'cmt' }, h('span', { class: 'who' }, d.author), ' ', h('span', { class: 'note' }, when(d.at)), h('p', {}, d.body || 'No description.')) : null,
+  const box = h('details', { class: 'review' });
+  const wide = h('button', { class: 'wide', title: 'Read the description and comments in the whole window', onclick: e => {
+    e.preventDefault();
+    const was = box.open;
+    box.open = true;
+    openFull(box, `Description and ${count.textContent}`, true);
+    full.addEventListener('close', () => { box.open = was; }, { once: true });
+  } }, 'Full window');
+  box.append(h('summary', {}, 'Description and ', count, wide),
+    d ? h('div', { class: 'cmt' }, h('span', { class: 'who' }, d.author), ' ', h('span', { class: 'note' }, when(d.at)), d.html || d.body ? commentBody(d) : h('p', {}, 'No description.')) : null,
     list, area, h('div', { class: 'acts' }, send, note));
+  return box;
 }
 const when = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); };
 // Conversations and waiting comments, placed under the lines they are about.
@@ -592,7 +678,7 @@ function lineNotes(sym, inner) {
   for (const t of threads.filter(t => t.path === sym.file && t.line >= sym.code.start && t.line <= last)) {
     const row = rowAt(t.line);
     if (!row) continue;
-    const list = h('div', {}, t.comments.map(c => h('div', { class: 'cmt' }, h('span', { class: 'who' }, c.author), ' ', h('span', { class: 'note' }, when(c.at)), h('p', {}, c.body))));
+    const list = h('div', {}, t.comments.map(c => h('div', { class: 'cmt' }, h('span', { class: 'who' }, c.author), ' ', h('span', { class: 'note' }, when(c.at)), commentBody(c))));
     const acts = h('div', { class: 'acts' });
     const reply = h('button', { class: 'link' }, 'Reply');
     reply.addEventListener('click', () => {
@@ -710,6 +796,8 @@ if (syncViewed) {
   let pulled = false;
   for (const s of everySym()) if (viewed.has(s.file) && reviewable(s) && !isReviewed(s)) { reviewed[symId(s)] = symHash(s); pulled = true; }
   if (pulled) saveReviewed();
+  // Replacing a first look that had no GitHub state: send the files fully ticked in the meantime.
+  if (HOST.restore) for (const file of new Set(everySym().map(s => s.file))) if (fileDone(file) && !viewed.has(file)) syncFile(file);
   refreshViewed();
 }
 const progressEls = [];
@@ -780,6 +868,9 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'k') step(-1);
   else if (e.key === 'n') step('unreviewed');
   else if (e.key === 'x' && current) toggleReviewed(current);
+  else if (e.key === 'b' && trail.length) goBack();
+  else if (e.key === ']' && changeNav) changeNav.next();
+  else if (e.key === '[' && changeNav) changeNav.prev();
   else return;
   e.preventDefault();
 });
@@ -835,6 +926,115 @@ function chartText(f, view, sel) {
   return out;
 }
 const depViews = [];
+// Where each symbol's code was last scrolled to, so it opens there again.
+const codeScroll = {};
+// Symbols left by following a link out of the code panel, newest last; Back (or b) returns to them.
+const trail = [];
+function follow(key, line) {
+  if (current && current !== key) {
+    trail.push(current);
+    if (trail.length > 50) trail.shift();
+  }
+  select(key, line);
+}
+function goBack() {
+  const key = trail.pop();
+  if (key) select(key);
+}
+
+// ---- Long unchanged stretches inside a symbol fold away, and ] [ step between its changes.
+const FOLD_CONTEXT = 3, FOLD_MIN = 8, FOLD_STEP = 20;
+// The open symbol's next and previous change, for the keys.
+let changeNav = null;
+function foldUnchanged(inner, focusLine) {
+  const rows = [...inner.children].filter(r => r.classList.contains('ln') && !r.classList.contains('del'));
+  const changedAt = r => r.classList.contains('add') || (r.previousElementSibling && r.previousElementSibling.classList.contains('del'));
+  // A symbol without changes (context in a flow) is shown whole.
+  if (!rows.some(changedAt)) return;
+  const keep = rows.map(() => false);
+  rows.forEach((r, i) => {
+    if (changedAt(r) || +r.dataset.n === focusLine) {
+      for (let j = Math.max(0, i - FOLD_CONTEXT); j <= Math.min(rows.length - 1, i + FOLD_CONTEXT); j++) keep[j] = true;
+    }
+    // A line with a conversation stays in sight.
+    if (r.nextElementSibling && r.nextElementSibling.classList.contains('cbox')) keep[i] = true;
+  });
+  for (let i = 0; i < rows.length;) {
+    if (keep[i]) { i++; continue; }
+    let j = i;
+    while (j < rows.length && !keep[j]) j++;
+    if (j - i >= FOLD_MIN) fold(rows.slice(i, j), i === 0, j === rows.length);
+    i = j;
+  }
+}
+function fold(run, atStart, atEnd) {
+  const el = h('div', { class: 'fold' });
+  run.forEach(r => r.classList.add('hid'));
+  const reveal = where => {
+    const shown = where === 'all' ? run.splice(0) : where === 'down' ? run.splice(0, FOLD_STEP) : run.splice(-FOLD_STEP);
+    // A sliver left over is not worth a fold of its own.
+    if (run.length < 4) shown.push(...run.splice(0));
+    shown.forEach(r => r.classList.remove('hid'));
+    paint();
+  };
+  const paint = () => {
+    if (!run.length) { el.remove(); return; }
+    run[0].before(el);
+    // A short stretch opens whole; a long one also opens a few lines at a time, down from the change above or up from the one below.
+    const steps = run.length > FOLD_STEP;
+    el.replaceChildren(
+      steps && !atStart ? h('button', { title: `Show ${FOLD_STEP} more lines after the change above`, onclick: () => reveal('down') }, `↓ ${FOLD_STEP}`) : null,
+      h('button', { class: 'all', title: 'Show all of these lines', onclick: () => reveal('all') }, `${run.length} unchanged line${run.length === 1 ? '' : 's'}`),
+      steps && !atEnd ? h('button', { title: `Show ${FOLD_STEP} more lines before the change below`, onclick: () => reveal('up') }, `↑ ${FOLD_STEP}`) : null);
+  };
+  paint();
+}
+function changeNavigation(src, inner, nav) {
+  // Each block of changed lines, by its first row.
+  const hunks = [];
+  let inBlock = false;
+  for (const r of inner.children) {
+    if (!r.classList.contains('ln')) continue;
+    const changed = r.classList.contains('add') || r.classList.contains('del');
+    if (changed && !inBlock) hunks.push(r);
+    inBlock = changed;
+  }
+  if (hunks.length < 2) return hunks;
+  const top = r => r.offsetTop - src.offsetTop - 40;
+  // Which change you are at: set by stepping, worked out from the position when you scroll yourself.
+  // (The last change can sit low in the box, where the position alone would name the one before it.)
+  const at = () => {
+    // Scrolled to the end: the lowest change in sight, since the last ones cannot reach the top.
+    if (src.scrollTop + src.clientHeight >= src.scrollHeight - 2) return Math.max(0, hunks.findLastIndex(r => top(r) + 40 < src.scrollTop + src.clientHeight));
+    return Math.max(0, hunks.findLastIndex(r => top(r) <= src.scrollTop + 2));
+  };
+  let cur = 0, stepping = false;
+  const label = h('span', {});
+  const say = () => { label.textContent = `change ${cur + 1} of ${hunks.length}`; };
+  const show = k => {
+    if (k < 0 || k >= hunks.length) return;
+    cur = k;
+    const before = src.scrollTop;
+    src.scrollTop = Math.max(0, top(hunks[k]));
+    stepping = src.scrollTop !== before;
+    hunks[k].classList.add('flash');
+    setTimeout(() => hunks[k].classList.remove('flash'), 700);
+    say();
+  };
+  const next = () => show(cur + 1);
+  const prev = () => show(cur - 1);
+  changeNav = { next, prev };
+  nav.replaceChildren(
+    h('button', { title: 'Previous change ([)', 'aria-label': 'Previous change', onclick: prev }, '↑'), label,
+    h('button', { title: 'Next change (])', 'aria-label': 'Next change', onclick: next }, '↓'));
+  src.addEventListener('scroll', () => {
+    if (stepping) { stepping = false; return; }
+    cur = at();
+    say();
+  }, { passive: true });
+  setTimeout(() => { cur = at(); say(); }, 0);
+  return hunks;
+}
 
 function select(key, focusLine) {
   if (full.open) full.close();
@@ -852,7 +1052,7 @@ function select(key, focusLine) {
   if (flow) {
     const out = flow.edges.filter(e => e.from === idx), inc = flow.edges.filter(e => e.to === idx);
     for (const e of out) for (const l of e.lines) (calls[l] ||= []).push(e.to);
-    const jump = (i, line) => h('button', { class: 'v', onclick: () => select(`f${fi}:${i}`, line) }, flow.symbols[i].name);
+    const jump = (i, line) => h('button', { class: 'v', onclick: () => follow(`f${fi}:${i}`, line) }, flow.symbols[i].name);
     for (const e of out) rel.append(h('span', { class: 'k' }, relation(e, false)), jump(e.to, null), h('span', { class: 'l' }, (e.via ? e.via + ', ' : '') + lineList(e.lines)));
     for (const e of inc) rel.append(h('span', { class: 'k' }, relation(e, true)), jump(e.from, e.lines[0]), h('span', { class: 'l' }, lineList(e.lines)));
     const dv = depViews[fi];
@@ -869,9 +1069,13 @@ function select(key, focusLine) {
     if (sym.callers_total > sym.callers.length) rel.append(h('span', { class: 'sub' }, `and ${sym.callers_total - sym.callers.length} more`));
   }
   const url = editorUrl(sym.file, focusLine || sym.line);
+  const nav = h('span', { class: 'chnav' });
+  changeNav = null;
+  let placeCode = null;
   const head = h('header', {},
     h('div', { class: 'title' }, dotted(sym.name)),
     h('div', { class: 'actions' },
+      trail.length ? h('button', { class: 'open back', title: 'Back to where you were (b)', onclick: goBack }, `← ${lookup(trail[trail.length - 1]).sym.name.split('.').pop()}`) : null,
       vsc && HOST.prUrl && sym.status !== 'unchanged' ? h('a', { class: 'open', href: '#', title: 'Write a comment on the first changed line. Hover a changed line and press + to pick another.', 'data-comment': sym.file, 'data-line': (sym.code && sym.code.changed.includes(focusLine) && focusLine) || (sym.code && sym.code.changed[0]) || sym.line }, 'Comment') : null,
       vsc && sym.status === 'changed' ? h('a', { class: 'open', href: '#', 'data-diff': sym.file, 'data-line': focusLine || sym.line }, 'Open diff') : null,
       url ? h('a', { class: 'open', href: url, 'data-file': sym.file, 'data-line': focusLine || sym.line }, vsc ? 'Open in editor' : `Open in ${R.editor === 'vscode' ? 'VS Code' : R.editor}`) : null),
@@ -897,27 +1101,37 @@ function select(key, focusLine) {
     sym.code.lines.forEach((text, k) => {
       const n = sym.code.start + k, u = editorUrl(sym.file, n);
       for (const gone of removed[n] || []) inner.append(h('div', { class: 'ln del' }, h('span', { class: 'n' }, '−'), h('span', { class: 't' }, tint(gone))));
-      const row = h('div', { class: 'ln' + (changed.has(n) ? ' add' : '') + (calls[n] ? ' call' : '') + (n === focusLine ? ' focus' : '') },
+      const row = h('div', { class: 'ln' + (changed.has(n) ? ' add' : '') + (calls[n] ? ' call' : '') + (n === focusLine ? ' focus' : ''), 'data-n': n },
         u ? h('a', { class: 'n', href: u, 'data-file': sym.file, 'data-line': n, title: 'Open this line in the editor' }, n) : h('span', { class: 'n' }, n),
         // GitHub accepts comments on lines the pull request changed.
         canComment ? (changed.has(n) ? h('a', { class: 'cm', href: '#', title: `Comment on line ${n}`, 'aria-label': `Comment on line ${n}`, 'data-comment': sym.file, 'data-line': n }, '+') : h('span', { class: 'cm off' })) : null,
         h('span', { class: 't' }, tint(text)),
-        (calls[n] || []).map(t => h('button', { class: 'go', title: 'Show ' + flow.symbols[t].name, onclick: () => select(`f${fi}:${t}`) }, flow.symbols[t].name)));
+        (calls[n] || []).map(t => h('button', { class: 'go', title: 'Show ' + flow.symbols[t].name, onclick: () => follow(`f${fi}:${t}`) }, flow.symbols[t].name)));
       if (n === focusLine) focusEl = row;
       inner.append(row);
     });
     src.append(inner);
     lineNotes(sym, inner);
+    foldUnchanged(inner, focusLine);
     if (sym.code.truncated) src.append(h('div', { class: 'empty' }, `Cut short here. The symbol continues to line ${sym.end_line}.`));
     panel.append(src);
+    const hunks = changeNavigation(src, inner, nav);
+    if (hunks.length > 1) src.before(nav);
     // Scroll the code box only. scrollIntoView would also move the page.
-    src.scrollTop = focusEl ? Math.max(0, focusEl.offsetTop - src.offsetTop - src.clientHeight / 2) : 0;
+    // A symbol opens at the line asked for, else where it was left, else at its first change.
+    // Done once the panel is complete: until the legend is in, the box is taller and would cap the position.
+    placeCode = () => {
+      src.scrollTop = focusEl ? Math.max(0, focusEl.offsetTop - src.offsetTop - src.clientHeight / 2)
+        : key in codeScroll ? codeScroll[key] : hunks.length ? Math.max(0, hunks[0].offsetTop - src.offsetTop - 40) : 0;
+    };
+    src.addEventListener('scroll', () => { codeScroll[key] = src.scrollTop; }, { passive: true });
   }
   panel.append(h('div', { class: 'legend' },
     h('span', {}, h('span', { class: 'sw', style: 'background:var(--add);border-left:3px solid var(--addbar)' }), 'Added or changed'),
     h('span', {}, h('span', { class: 'sw', style: 'background:var(--del);border-left:3px solid var(--delbar)' }), 'Removed'),
     vsc && HOST.prUrl ? h('span', {}, 'Hover a changed line and press + to comment. Shift-click a second + to cover several lines.') : null,
     flow ? h('span', {}, 'A name at the end of a line jumps to that symbol') : null));
+  if (placeCode) placeCode();
 }
 
 function symRow(key, s) {
@@ -941,9 +1155,18 @@ function symRow(key, s) {
 // Test files that refer to changed code, with a way to run just those.
 function runLine(lead, files, none, changed = []) {
   if (!files.length) return none ? h('p', { class: 'note runtests' }, none) : null;
+  // A test file opens at its first line that refers to the changed code.
+  const testLink = t => {
+    // A test file this change edits opens at its first changed line.
+    const edited = R.tests.filter(s => s.file === t).map(s => (s.code && s.code.changed.length ? Math.min(...s.code.changed) : s.line));
+    const line = (R.test_lines || {})[t] || (edited.length ? Math.min(...edited) : 1), u = editorUrl(t, line);
+    const label = h('code', {}, base(t));
+    return u ? h('a', { class: 'test', href: u, title: `Open ${t} at line ${line}, where it first refers to this change`, 'data-file': t, 'data-line': line }, label) : h('span', { title: t }, label);
+  };
+  const item = (t, i) => [i ? ', ' : '', testLink(t), changed.includes(t) ? ' (changed in this PR)' : ''];
   const shownFiles = files.slice(0, 6);
-  return h('p', { class: 'note runtests' }, lead, shownFiles.map((t, i) => [i ? ', ' : '', h('code', { title: t }, base(t)), changed.includes(t) ? ' (changed in this PR)' : '']),
-    files.length > shownFiles.length ? h('span', { title: files.slice(6).join('\n') }, ` and ${files.length - shownFiles.length} more`) : null,
+  return h('p', { class: 'note runtests' }, lead, shownFiles.map(item),
+    files.length > shownFiles.length ? h('button', { class: 'more', title: files.slice(6).join('\n'), onclick: e => e.currentTarget.replaceWith(...files.slice(6).flatMap((t, i) => item(t, i + 1))) }, ` and ${files.length - shownFiles.length} more`) : null,
     vsc ? [h('button', { title: 'Runs these test files in a terminal', onclick: () => vsc.postMessage({ type: 'runTests', files }) }, files.length === 1 ? 'Run it' : `Run these ${files.length}`),
       h('button', { onclick: () => vsc.postMessage({ type: 'copyTests', files }) }, 'Copy command')] : null);
 }
@@ -957,7 +1180,10 @@ add(
   h('h1', {}, 'How this change fits together'),
   h('div', { class: 'range' }, h('code', {}, R.head), h('span', { class: 'to' }, 'compared with'), h('code', {}, R.base),
     R.ticket ? [h('span', { class: 'to' }, 'for ticket'), R.ticket.url ? h('a', { class: 'ticket', href: R.ticket.url, title: 'Open the ticket' }, R.ticket.key) : h('code', { title: 'Set a ticket link in the settings to make this a link' }, R.ticket.key)] : null),
-  HOST.checks || HOST.decision ? h('div', { class: 'range' },
+  HOST.prUrl || HOST.checks || HOST.decision ? h('div', { class: 'range' },
+    HOST.prUrl ? h('a', { class: 'gh', href: HOST.prUrl, title: 'Open this pull request on GitHub' }, 'Open on GitHub ↗') : null,
+    HOST.switchTo ? h('button', { class: 'gh', 'data-post': 'checkout', 'data-lock': '', title: 'Your files are on another branch, so links are matched by name. This stashes your changes and switches to the pull request, so the editor resolves links exactly. Return switches you back.' }, `Switch to ${HOST.switchTo}`) : null,
+    HOST.returnTo ? h('button', { class: 'gh', 'data-post': 'return', 'data-lock': '', title: 'Switch back and restore the changes stashed when you switched' }, `Return to ${HOST.returnTo}`) : null,
     HOST.checks ? h('a', { class: 'state ' + ({ SUCCESS: 'good', FAILURE: 'bad', ERROR: 'bad' }[HOST.checks] || ''), href: HOST.prUrl + '/checks' },
       ({ SUCCESS: 'Checks passing', FAILURE: 'Checks failing', ERROR: 'Checks failing', PENDING: 'Checks running', EXPECTED: 'Checks running' }[HOST.checks] || 'Checks: ' + HOST.checks.toLowerCase())) : null,
     HOST.decision ? h('span', { class: 'state ' + ({ APPROVED: 'good', CHANGES_REQUESTED: 'bad' }[HOST.decision] || '') },
@@ -979,23 +1205,109 @@ add(
     [...new Set([...R.flows.flatMap(f => f.run_tests || []), ...(R.isolated_run_tests || []), ...R.tests.map(s => s.file)])].sort()),
   canReview ? discussionPanel() : null,
   canReview ? reviewPanel() : null,
-  h('p', { class: 'keys' }, h('kbd', {}, 'j'), h('kbd', {}, 'k'), ' move through symbols ', h('kbd', {}, 'x'), ' mark reviewed ', h('kbd', {}, 'n'), ' next unreviewed ', h('kbd', {}, '/'), ' filter'));
+  h('p', { class: 'keys' }, h('kbd', {}, 'j'), h('kbd', {}, 'k'), ' move through symbols ', h('kbd', {}, 'x'), ' mark reviewed ', h('kbd', {}, 'n'), ' next unreviewed ', h('kbd', {}, 'b'), ' back ', h('kbd', {}, '['), h('kbd', {}, ']'), ' previous and next change ', h('kbd', {}, '/'), ' filter'));
 
 // One full-window dialog. A diagram's view moves into it while open, so its clicks and mode buttons keep working.
-// Large diagrams are shrunk to fit at first; "Actual size" shows them full size, with scrolling.
-const full = h('dialog', { id: 'full', class: 'fit', 'aria-label': 'Diagram' });
+const full = h('dialog', { id: 'full', 'aria-label': 'Diagram' });
 const fullTitle = h('span', {});
-const fitBtn = h('button', { onclick: () => { fitBtn.textContent = full.classList.toggle('fit') ? 'Actual size' : 'Fit to window'; } }, 'Actual size');
-full.append(h('header', {}, fullTitle, fitBtn, h('button', { onclick: () => full.close() }, 'Close (Esc)')));
+// Pan and zoom as in design tools: drag or scroll to move, pinch or Ctrl/⌘-scroll to zoom.
+// It moves the SVG's viewBox, so text stays sharp. A diagram starts fitted to the window.
+const stage = () => full.querySelector('.diagram svg');
+function vbox(svg) {
+  if (!svg.__vb) { const b = svg.viewBox.baseVal; svg.__vb = { x: b.x, y: b.y, w: b.width, h: b.height, home: [b.x, b.y, b.width, b.height] }; }
+  return svg.__vb;
+}
+const setBox = (svg, v) => svg.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`);
+function pan(svg, dx, dy) {
+  const v = vbox(svg), s = svg.getScreenCTM().a;
+  v.x -= dx / s; v.y -= dy / s;
+  setBox(svg, v);
+}
+function zoomAt(svg, f, cx, cy) {
+  const v = vbox(svg);
+  f = Math.min(Math.max(f, v.home[2] / 40 / v.w), v.home[2] * 2 / v.w);
+  const p = new DOMPoint(cx, cy).matrixTransform(svg.getScreenCTM().inverse());
+  v.x = p.x - (p.x - v.x) * f; v.y = p.y - (p.y - v.y) * f; v.w *= f; v.h *= f;
+  setBox(svg, v);
+}
+function zoomMid(f) {
+  const svg = stage();
+  if (!svg) return;
+  const r = svg.getBoundingClientRect();
+  zoomAt(svg, f, r.left + r.width / 2, r.top + r.height / 2);
+}
+function fit(svg) {
+  if (!svg || !svg.__vb) return;
+  [svg.__vb.x, svg.__vb.y, svg.__vb.w, svg.__vb.h] = svg.__vb.home;
+  setBox(svg, svg.__vb);
+}
+full.append(h('header', {}, fullTitle, h('span', { class: 'hint' }, 'Drag or scroll to move. Pinch or Ctrl/⌘-scroll to zoom.'),
+  h('button', { class: 'zoom', title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => zoomMid(1.25) }, '−'),
+  h('button', { class: 'zoom', title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => zoomMid(0.8) }, '+'),
+  h('button', { class: 'zoom', title: 'Show the whole diagram', onclick: () => fit(stage()) }, 'Fit'),
+  h('button', { onclick: () => full.close() }, 'Close (Esc)')));
+full.addEventListener('wheel', e => {
+  const svg = stage();
+  if (!svg || !e.target.closest('.diagram')) return;
+  e.preventDefault();
+  // A trackpad pinch arrives as a wheel event with ctrlKey set.
+  // A mouse wheel notch is about 100, a pinch a few units, so each step is capped.
+  if (e.ctrlKey || e.metaKey) zoomAt(svg, Math.exp(Math.max(-30, Math.min(30, e.deltaY)) * 0.01), e.clientX, e.clientY);
+  else pan(svg, -e.deltaX, -e.deltaY);
+}, { passive: false });
+// A press that moves more than a few pixels is a drag, and the click that ends it is swallowed,
+// so a box can still be clicked to open its code.
+let drag = null, dragged = false;
+full.addEventListener('pointerdown', e => {
+  const area = e.target.closest('.diagram');
+  if (e.button || !area || !stage()) return;
+  dragged = false;
+  drag = { x: e.clientX, y: e.clientY, area, id: e.pointerId, moved: false };
+});
+full.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!drag.moved) {
+    if (Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    drag.area.setPointerCapture(drag.id);
+    drag.area.classList.add('dragging');
+  }
+  pan(stage(), dx, dy);
+  drag.x = e.clientX; drag.y = e.clientY;
+});
+const endDrag = () => {
+  if (!drag) return;
+  dragged = drag.moved;
+  drag.area.classList.remove('dragging');
+  drag = null;
+};
+full.addEventListener('pointerup', endDrag);
+full.addEventListener('pointercancel', endDrag);
+full.addEventListener('click', e => { if (dragged) { dragged = false; e.stopPropagation(); e.preventDefault(); } }, true);
+full.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === '+' || e.key === '=') zoomMid(0.8);
+  else if (e.key === '-') zoomMid(1.25);
+  else if (e.key === '0') fit(stage());
+});
 let fullBack = null;
-full.addEventListener('close', () => { if (fullBack) fullBack.replaceWith(full.lastChild); fullBack = null; });
+full.addEventListener('close', () => {
+  // Back in the page the diagram is drawn at its own size again.
+  const svg = stage();
+  if (svg && svg.__vb) { fit(svg); delete svg.__vb; }
+  if (fullBack) fullBack.replaceWith(full.lastChild);
+  fullBack = null;
+});
 document.body.append(full);
-function openFull(view, title) {
+function openFull(view, title, reading = false) {
   if (full.open) return;
   fullBack = document.createComment('');
   view.before(fullBack);
   full.append(view);
   fullTitle.textContent = title;
+  // Text to read rather than a diagram to move around.
+  full.classList.toggle('reading', reading);
   full.showModal();
 }
 
@@ -1110,6 +1422,28 @@ if (R.other_files.length) {
 }
 
 refreshProgress();
+
+// ---- Tell the host where the reader is, so a report with exact links that replaces this one opens at the
+// same place, and is held back while they type a comment or have a diagram open full-window.
+if (vsc) {
+  let timer = 0;
+  const tellHost = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => vsc.postMessage({ type: 'viewState', value: {
+      y: Math.round(scrollY), current,
+      busy: full.open || [...document.querySelectorAll('textarea')].some(t => t.value.trim()),
+    } }), 120);
+  };
+  addEventListener('scroll', tellHost, { passive: true });
+  document.addEventListener('input', tellHost);
+  document.addEventListener('click', tellHost);
+  full.addEventListener('close', tellHost);
+  const back = HOST.restore;
+  if (back) {
+    if (back.current && document.querySelector(`.row[data-key="${back.current}"]`)) select(back.current);
+    scrollTo(0, back.y || 0);
+  }
+}
 
 // Diagrams render one at a time as they scroll into view, so a long report opens at once.
 const fallback = d => d.el.replaceChildren(h('pre', { class: 'mono', style: 'text-align:left' }, d.text));
