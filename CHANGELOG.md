@@ -13,6 +13,16 @@ In the sidebar:
 In the report:
 
 - Viewed marks made or cleared on GitHub while a report is open come across: marking a file Viewed there ticks its symbols here, and clearing it unticks them. The report checks when you come back to it, and every 90 seconds while it is showing.
+- The first flow starts higher up the page. **Your review** stays folded until a comment is waiting, the keyboard shortcuts fold into one line, and the tests for the whole change show as a count you can open.
+- The code panel shows the code sooner. Code outside the pull request that uses the symbol is folded into one line, **Used in N places outside this PR**. If you open it, it stays open as you move between symbols.
+- Each flow has a single **Sequences** tab with a picker, so the tabs fit on one line however many sequences there are.
+- Symbol rows say what needs checking (**no test**, **callers not updated**) in place of "1 to check". Uses outside the pull request are shown in grey, since they are context, not a warning.
+
+Fixed:
+
+- Lists in the description no longer break into columns in **Full window**.
+- When the window is narrow, the numbered circles no longer draw over the code panel.
+- A short fold of unchanged lines no longer reads "null 8 unchanged lines null".
 
 ## 0.12.4
 
