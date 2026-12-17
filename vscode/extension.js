@@ -89,6 +89,9 @@ const PR_QUERY = `query($q: String!) {
       number title url isDraft baseRefName headRefName baseRefOid headRefOid body
       author { login }
       headRepository { nameWithOwner }
+      reviewDecision
+      latestReviews(first: 20) { nodes { state author { login } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     } }
   }
 }`;
@@ -490,6 +493,21 @@ const FILES_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $afte
     files(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
   } }
 }`;
+/** Paths of the pull request's files you have marked Viewed on GitHub, or null when they cannot all be read. */
+async function viewedFiles(pr) {
+  const out = [];
+  let after = null;
+  for (let page = 0; page < 10; page++) {
+    const data = await githubGraphql(FILES_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, after });
+    const files = data && data.repository && data.repository.pullRequest && data.repository.pullRequest.files;
+    if (!files) return null;
+    out.push(...files.nodes.filter(f => f && f.viewerViewedState === 'VIEWED').map(f => f.path));
+    if (!files.pageInfo.hasNextPage) return out;
+    after = files.pageInfo.endCursor;
+  }
+  return null;
+}
+
 const HEAD_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid } }
 }`;
@@ -983,9 +1001,25 @@ async function showReport(view) {
   const entry = { panel, root };
   reports.push(entry);
   vscode.commands.executeCommand('setContext', 'prflow.hasReport', true);
+  // Viewed marks made or cleared on GitHub while the report is open come across when you look at it again,
+  // and every 90 seconds while it is showing.
+  let pulling = false, pulledAt = 0;
+  const pullViewed = async () => {
+    if (!view.pr || !details || !details.filesComplete || !wholePr() || !panel.visible || pulling || Date.now() - pulledAt < 10 * 1000) return;
+    pulling = true;
+    try {
+      const viewed = await viewedFiles(view.pr);
+      pulledAt = Date.now();
+      if (viewed) panel.webview.postMessage({ type: 'viewedState', viewed });
+    } catch { /* try again next time */ } finally {
+      pulling = false;
+    }
+  };
+  const focus = vscode.window.onDidChangeWindowState(state => { if (state.focused) pullViewed(); });
   // Notice new commits on the pull request while the report is open.
   let notified = false;
   const watch = view.pr ? setInterval(async () => {
+    pullViewed();
     if (notified || !panel.visible) return;
     try {
       const latest = await prHead(view.pr);
@@ -997,10 +1031,12 @@ async function showReport(view) {
   }, 90 * 1000) : null;
   panel.onDidDispose(() => {
     if (watch) clearInterval(watch);
+    focus.dispose();
     reports.splice(reports.indexOf(entry), 1);
     vscode.commands.executeCommand('setContext', 'prflow.hasReport', reports.length > 0);
   });
   panel.onDidChangeViewState(() => {
+    if (panel.visible) pullViewed();
     if (panel.active) { reports.splice(reports.indexOf(entry), 1); reports.push(entry); }
   });
 
@@ -1150,6 +1186,13 @@ let prList = null;
 async function markSeen(pr) {
   const seen = { ...workspaceState.get(SEEN_KEY, {}) };
   const id = seenId(pr.owner, pr.repo, pr.number);
+  const changed = workspaceState.get(CHANGED_KEY, {});
+  if (changed[id]) {
+    const rest = { ...changed };
+    delete rest[id];
+    await workspaceState.update(CHANGED_KEY, rest);
+    if (prList) prList.refresh();
+  }
   if (seen[id] === pr.headOid) return;
   seen[id] = pr.headOid;
   await workspaceState.update(SEEN_KEY, seen);
@@ -1285,6 +1328,20 @@ async function reviewPr() {
 }
 
 /** Sidebar: pull requests grouped by why they matter to you. */
+// ---- Review state of your own pull requests: shown in the sidebar, announced when it changes.
+const DECISIONS_KEY = 'prflow.myDecisions', CHANGED_KEY = 'prflow.decisionChanged';
+const REVIEW_LABEL = { APPROVED: 'approved', CHANGES_REQUESTED: 'changes requested', REVIEW_REQUIRED: 'waiting for review' };
+const CHECKS_LABEL = { SUCCESS: 'checks passing', FAILURE: 'checks failing', ERROR: 'checks failing', PENDING: 'checks running', EXPECTED: 'checks running' };
+const checksOf = pr => {
+  const c = pr.commits && pr.commits.nodes && pr.commits.nodes[0];
+  return (c && c.commit && c.commit.statusCheckRollup && c.commit.statusCheckRollup.state) || '';
+};
+const reviewersWith = (pr, state) =>
+  [...new Set(((pr.latestReviews && pr.latestReviews.nodes) || []).filter(r => r && r.state === state && r.author).map(r => r.author.login))];
+// GitHub gives an overall decision only when the repository requires reviews; otherwise go by the reviewers' latest reviews.
+const decisionOf = pr => pr.reviewDecision
+  || (reviewersWith(pr, 'CHANGES_REQUESTED').length ? 'CHANGES_REQUESTED' : reviewersWith(pr, 'APPROVED').length ? 'APPROVED' : 'REVIEW_REQUIRED');
+
 class PrList {
   constructor() {
     this.showAll = false;
@@ -1306,18 +1363,53 @@ class PrList {
   /** Count without the list having to be open. Leaves the badge alone when GitHub cannot be asked. */
   async updateBadge() {
     try {
-      const repo = await githubRepo(await repoRoot());
-      const prs = await fetchPrs(repo.owner, repo.repo, 'review-requested:@me', false);
-      this.setBadge(prs ? prs.length : 0);
+      const root = await repoRoot();
+      const repo = await githubRepo(root);
+      const [awaiting, mine] = await Promise.all([
+        fetchPrs(repo.owner, repo.repo, 'review-requested:@me', false),
+        fetchPrs(repo.owner, repo.repo, 'author:@me', false),
+      ]);
+      this.setBadge(awaiting ? awaiting.length : 0);
+      if (mine) await this.noticeMine(root, repo, mine);
     } catch { /* no repository open, or offline */ }
+  }
+  /**
+   * Compare your pull requests' review decisions with the last check, and say when one was approved or had
+   * changes requested. A pull request seen for the first time is only recorded, so nothing is announced on install.
+   */
+  async noticeMine(root, repo, prs) {
+    const known = { ...workspaceState.get(DECISIONS_KEY, {}) }, changed = { ...workspaceState.get(CHANGED_KEY, {}) };
+    let any = false;
+    for (const pr of prs) {
+      const id = seenId(repo.owner, repo.repo, pr.number), now = pr.isDraft ? '' : decisionOf(pr);
+      if (id in known && known[id] !== now && (now === 'APPROVED' || now === 'CHANGES_REQUESTED')) {
+        changed[id] = now;
+        any = true;
+        this.announce(root, repo, pr, now);
+      }
+      known[id] = now;
+    }
+    await workspaceState.update(DECISIONS_KEY, known);
+    await workspaceState.update(CHANGED_KEY, changed);
+    if (any) this.refresh();
+  }
+  async announce(root, repo, pr, decision) {
+    const who = reviewersWith(pr, decision), by = who.length ? ` by ${who.join(', ')}` : '';
+    const name = `#${pr.number} ${pr.title}`;
+    // Approved pull requests are merged on GitHub, so that is the first choice offered.
+    const pick = decision === 'APPROVED'
+      ? await vscode.window.showInformationMessage(`PR Flow: ${name} was approved${by}.`, 'Open on GitHub', 'Show flow')
+      : await vscode.window.showWarningMessage(`PR Flow: changes were requested on ${name}${by}.`, 'Show flow', 'Open on GitHub');
+    if (pick === 'Open on GitHub') await vscode.env.openExternal(vscode.Uri.parse(pr.url));
+    else if (pick === 'Show flow') await vscode.commands.executeCommand('prflow.openPr', root, repo.owner, repo.repo, pr);
   }
   getTreeItem(item) {
     return item;
   }
-  prItem(root, repo, pr, branch = '') {
+  prItem(root, repo, pr, branch = '', mine = false) {
     const item = new vscode.TreeItem(`#${pr.number} ${pr.title}`);
-    // The switch icon shows on pull requests whose branch you are not on.
-    item.contextValue = pr.headRefName === branch ? 'pr-current' : 'pr';
+    // The switch icon shows on pull requests whose branch you are not on; Open on GitHub on approved ones.
+    item.contextValue = (pr.headRefName === branch ? 'pr-current' : 'pr') + (!pr.isDraft && decisionOf(pr) === 'APPROVED' ? '-approved' : '');
     item.prArgs = [root, repo.owner, repo.repo, pr];
     // Opened here before, and the pull request has moved on since.
     const seen = workspaceState.get(SEEN_KEY, {})[seenId(repo.owner, repo.repo, pr.number)];
@@ -1325,6 +1417,19 @@ class PrList {
     item.description = `${moved ? 'new commits · ' : ''}${pr.headRefName} → ${pr.baseRefName}`;
     item.tooltip = `${pr.title}\n${pr.author ? pr.author.login : 'unknown'}${pr.isDraft ? ' · draft' : ''}${moved ? '\nNew commits since you last opened it here' : ''}\n${pr.url}`;
     item.iconPath = new vscode.ThemeIcon(pr.isDraft ? 'git-pull-request-draft' : 'git-pull-request', moved ? new vscode.ThemeColor('charts.yellow') : undefined);
+    if (mine && !pr.isDraft) {
+      // Your own: how its review and checks stand, marked while a change of decision is unopened.
+      const decision = decisionOf(pr), checks = CHECKS_LABEL[checksOf(pr)] || '';
+      const fresh = !!workspaceState.get(CHANGED_KEY, {})[seenId(repo.owner, repo.repo, pr.number)];
+      const state = [REVIEW_LABEL[decision], checks].filter(Boolean).join(' · ');
+      if (state) item.description = `${fresh ? '● ' : ''}${state} · ${item.description}`;
+      // Approved, changes asked for, or still waiting for a review: each has its own icon.
+      item.iconPath = decision === 'APPROVED' ? new vscode.ThemeIcon('pass', new vscode.ThemeColor('charts.green'))
+        : decision === 'CHANGES_REQUESTED' ? new vscode.ThemeIcon('error', new vscode.ThemeColor('charts.red'))
+        : new vscode.ThemeIcon('clock', new vscode.ThemeColor('charts.yellow'));
+      const approvers = reviewersWith(pr, 'APPROVED'), askers = reviewersWith(pr, 'CHANGES_REQUESTED');
+      item.tooltip += `${state ? `\n${state}` : ''}${approvers.length ? `\nApproved by ${approvers.join(', ')}` : ''}${askers.length ? `\nChanges requested by ${askers.join(', ')}` : ''}${decision === 'APPROVED' ? '\nMerge it on GitHub.' : ''}`;
+    }
     item.command = { command: 'prflow.openPr', title: 'Show flow', arguments: [root, repo.owner, repo.repo, pr] };
     return item;
   }
@@ -1382,7 +1487,7 @@ class PrList {
           folder.id = `mine-${draft ? 'drafts' : 'ready'}`;
           folder.iconPath = new vscode.ThemeIcon(icon);
           folder.description = String(mine.length);
-          folder.children = mine.map(pr => this.prItem(root, repo, pr, branch));
+          folder.children = mine.map(pr => this.prItem(root, repo, pr, branch, true));
           return folder;
         }).filter(Boolean);
       }
@@ -1472,6 +1577,7 @@ function activate(context) {
       await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
       list.refresh();
     })),
+    vscode.commands.registerCommand('prflow.openOnGitHub', item => item && item.prArgs && vscode.env.openExternal(vscode.Uri.parse(item.prArgs[3].url))),
     vscode.commands.registerCommand('prflow.switchToPr', item => guarded(() => switchToPr(item))()),
     vscode.commands.registerCommand('prflow.openPr', (root, owner, repo, pr) => guarded(() => openPr(root, owner, repo, pr))()),
     vscode.authentication.onDidChangeSessions(e => { if (e.provider.id === 'github') list.refresh(); }));

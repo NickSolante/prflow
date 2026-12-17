@@ -2,6 +2,18 @@
 
 Each release's notes on GitHub are its section here. Add a section for the new version before tagging it; the release fails without one.
 
+## 0.12.5
+
+In the sidebar:
+
+- Your own pull requests show how their review and checks stand: approved (green ✓), changes requested (red ✕) or waiting for review (yellow clock), and whether checks pass, fail or are still running. In a repository that does not require reviews, the reviewers' own latest reviews decide it. Hover for who approved or asked for changes.
+- When one of your pull requests is approved or has changes requested, a notification says so, with **Open on GitHub** (to merge it there) and **Show flow**. The sidebar marks it with ● until you open its report. Checks run every 5 minutes while VS Code is in use; a pull request seen for the first time is only recorded, so nothing is announced on install.
+- An approved pull request has a GitHub icon to open it, and every pull request has **Open on GitHub** on its right-click menu.
+
+In the report:
+
+- Viewed marks made or cleared on GitHub while a report is open come across: marking a file Viewed there ticks its symbols here, and clearing it unticks them. The report checks when you come back to it, and every 90 seconds while it is showing.
+
 ## 0.12.4
 
 Reading a large change:

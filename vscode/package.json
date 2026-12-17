@@ -53,6 +53,11 @@
         "command": "prflow.switchToPr",
         "title": "PR Flow: Switch to this pull request's branch",
         "icon": "$(git-branch)"
+      },
+      {
+        "command": "prflow.openOnGitHub",
+        "title": "PR Flow: Open on GitHub",
+        "icon": "$(github)"
       }
     ],
     "menus": {
@@ -91,6 +96,10 @@
         {
           "command": "prflow.switchToPr",
           "when": "false"
+        },
+        {
+          "command": "prflow.openOnGitHub",
+          "when": "false"
         }
       ],
       "editor/context": [
@@ -103,13 +112,23 @@
       "view/item/context": [
         {
           "command": "prflow.switchToPr",
-          "when": "view == prflow.prs && viewItem == pr",
+          "when": "view == prflow.prs && viewItem =~ /^pr(-approved)?$/",
           "group": "inline"
         },
         {
           "command": "prflow.switchToPr",
-          "when": "view == prflow.prs && viewItem == pr",
+          "when": "view == prflow.prs && viewItem =~ /^pr(-approved)?$/",
           "group": "navigation@1"
+        },
+        {
+          "command": "prflow.openOnGitHub",
+          "when": "view == prflow.prs && viewItem =~ /approved$/",
+          "group": "inline"
+        },
+        {
+          "command": "prflow.openOnGitHub",
+          "when": "view == prflow.prs && viewItem =~ /^pr/",
+          "group": "navigation@2"
         }
       ]
     },

@@ -399,6 +399,7 @@ function ask(type, payload) {
 window.addEventListener('message', e => {
   const m = e.data || {};
   if (m.id && waiting[m.id]) { waiting[m.id](m); delete waiting[m.id]; return; }
+  if (m.type === 'viewedState' && Array.isArray(m.viewed)) applyViewed(m.viewed);
   if (m.type === 'linksReady' && !document.querySelector('.banner.links')) {
     main.prepend(h('div', { class: 'banner links' }, 'Exact links from the editor are ready. Showing them reloads the report, so post or copy a comment you are writing first.', h('button', { 'data-post': 'upgrade', 'data-lock': '' }, 'Show them')));
   }
@@ -782,15 +783,37 @@ function refreshViewed(error) {
   viewedNote.textContent = error || `Ticks sync with Viewed on GitHub: ${viewed.size} of ${plural(HOST.viewedTotal || viewed.size, 'file')} viewed.`;
 }
 let viewedQueue = Promise.resolve();
+// Files whose Viewed mark is being sent to GitHub: a check of GitHub's state must not undo them meanwhile.
+const sending = new Map();
 function syncFile(file) {
   if (!syncViewed) return;
+  sending.set(file, (sending.get(file) || 0) + 1);
   viewedQueue = viewedQueue.then(async () => {
     const want = fileDone(file);
     if (want === viewed.has(file)) return;
     const result = await ask('viewed', { path: file, viewed: want });
     if (result.ok) { if (want) viewed.add(file); else viewed.delete(file); refreshViewed(); }
     else refreshViewed(result.error || 'Could not update Viewed on GitHub.');
-  });
+  }).finally(() => { if (sending.get(file) > 1) sending.set(file, sending.get(file) - 1); else sending.delete(file); });
+}
+// Viewed marks made or cleared on GitHub while this report is open: tick or untick that file's symbols here.
+function applyViewed(list) {
+  if (!syncViewed) return;
+  const now = new Set(list);
+  let touched = false;
+  for (const file of new Set([...viewed, ...now])) {
+    if (sending.has(file) || now.has(file) === viewed.has(file)) continue;
+    const syms = everySym().filter(s => s.file === file && reviewable(s));
+    if (now.has(file)) {
+      viewed.add(file);
+      for (const s of syms) if (!isReviewed(s)) { reviewed[symId(s)] = symHash(s); touched = true; }
+    } else {
+      viewed.delete(file);
+      for (const s of syms) if (isReviewed(s)) { delete reviewed[symId(s)]; touched = true; }
+    }
+  }
+  if (touched) { saveReviewed(); refreshProgress(); }
+  refreshViewed();
 }
 if (syncViewed) {
   let pulled = false;
