@@ -171,6 +171,54 @@ pub fn toplevel(repo: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(git(repo, &["rev-parse", "--show-toplevel"])?.trim()))
 }
 
+/// How a file changed in the year before this PR.
+#[derive(Debug, Default, Serialize)]
+pub struct History {
+    pub commits: usize,
+    pub authors: usize,
+    /// Who made the most of those commits.
+    pub top: String,
+    /// Unix time of the latest one, 0 when there were none.
+    pub last: i64,
+}
+
+/// One `git log` for every file this PR modifies, over the year up to `from`. Files with no commits in
+/// that year get an empty entry. Empty when git fails.
+// ponytail: per file, not per symbol; `git log -L` per symbol is one history walk each.
+pub fn history(root: &Path, from: &str, diffs: &[FileDiff]) -> std::collections::BTreeMap<String, History> {
+    use std::collections::{BTreeMap, HashMap};
+    let files: Vec<&str> = diffs.iter().filter(|d| d.status == Status::Modified).map(|d| d.path.as_str()).take(1000).collect();
+    let mut out: BTreeMap<String, History> = BTreeMap::new();
+    if files.is_empty() {
+        return out;
+    }
+    let mut args = vec!["log", "--no-merges", "--since=1.year", "--format=%x01%an%x09%at", "--name-only", from, "--"];
+    args.extend(&files);
+    let Ok(text) = git(root, &args) else { return out };
+    let mut people: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
+    let (mut who, mut at) = ("", 0i64);
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix('\u{1}') {
+            let (a, t) = rest.split_once('\t').unwrap_or((rest, "0"));
+            (who, at) = (a, t.parse().unwrap_or(0));
+        } else if !line.is_empty() {
+            let h = out.entry(line.to_string()).or_default();
+            h.commits += 1;
+            h.last = h.last.max(at);
+            *people.entry(line).or_default().entry(who).or_default() += 1;
+        }
+    }
+    for (file, by) in people {
+        let h = out.get_mut(file).unwrap();
+        h.authors = by.len();
+        h.top = by.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(n, _)| n.to_string()).unwrap_or_default();
+    }
+    for f in files {
+        out.entry(f.to_string()).or_default();
+    }
+    out
+}
+
 /// Pick a base branch when the user did not name one.
 pub fn default_base(root: &Path) -> Result<String> {
     if let Ok(s) = git(root, &["rev-parse", "--abbrev-ref", "origin/HEAD"]) {

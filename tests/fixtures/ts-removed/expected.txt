@@ -1,8 +1,13 @@
 links: names
 
 isolated:
-  slugify [function changed]
+  src/index.ts (top level) [module changed] +0 -1
+  slugify [function changed] +2 -1
 
 removed:
-  titleCase [function] still mentioned at src/health.controller.ts:8
-  unusedHelper [function] no mentions
+  oldFormat [function] no mentions, 3 lines of code
+  titleCase [function] still mentioned at src/health.controller.ts:8, 3 lines of code
+  unusedHelper [function] no mentions, 3 lines of code
+
+other files:
+  src/utils/old-format.ts (deleted) -3, 3 lines of code

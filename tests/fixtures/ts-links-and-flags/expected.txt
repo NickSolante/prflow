@@ -1,15 +1,15 @@
 links: names
 
 flow 1: AddInvitedBy1700000000000.up
-  1. AddInvitedBy1700000000000.up [method new]
-  2. UserEntity [class changed]
-  3. AddInvitedBy1700000000000.down [method new]
+  1. AddInvitedBy1700000000000.up [method new] +3 -0
+  2. UserEntity [class changed] +1 -0
+  3. AddInvitedBy1700000000000.down [method new] +3 -0
   AddInvitedBy1700000000000.up uses UserEntity via table users at 3
   AddInvitedBy1700000000000.down uses UserEntity via table users at 7
 
 flow 2: announce
-  1. announce [function changed]
-  2. WelcomeListener.onUserCreated [method changed]
+  1. announce [function changed] +3 -1
+  2. WelcomeListener.onUserCreated [method changed] +1 -1
   announce calls WelcomeListener.onUserCreated via event user.created at 5
   sequence from announce:
       participant caller as Caller
@@ -19,8 +19,8 @@ flow 2: announce
       p0->>p1: event user.created [changed]
 
 flow 3: fetchUser
-  1. fetchUser [function changed]
-  2. UsersController.findOne [method changed]
+  1. fetchUser [function changed] +2 -1
+  2. UsersController.findOne [method changed] +2 -1
   fetchUser calls UsersController.findOne via GET /users/:param at 5
   sequence from fetchUser:
       participant caller as Caller
@@ -30,14 +30,14 @@ flow 3: fetchUser
       p0->>p1: GET /users/:param [changed]
 
 flow 4: Card
-  1. Card [function changed]
-  2. .tile [style changed]
+  1. Card [function changed] +1 -1
+  2. .tile [style changed] +1 -1
   Card uses .tile at 3
 
 isolated:
-  MailService.send [method changed] outside: Notifier.userCreated signature: (to: string, subject: string): void => (to: string, subject: string, urgent: boolean): void warn: Signature changed, and 1 caller outside this PR was not updated warn: Used outside this PR, and no test appears to refer to it
-  slugify [function changed] outside: HealthController.check note: No test changed with it (1 test already refers to it)
-  .badge [style changed] outside: Badge
+  MailService.send [method changed] +2 -2 outside: Notifier.userCreated signature: (to: string, subject: string): void => (to: string, subject: string, urgent: boolean): void warn: Signature changed, and 1 caller outside this PR was not updated warn: Used outside this PR, and no test appears to refer to it
+  slugify [function changed] +1 -1 outside: HealthController.check note: No test changed with it (1 test already refers to it)
+  .badge [style changed] +1 -1 outside: Badge
 
 tests to run for isolated changes:
   src/utils/slug.spec.ts

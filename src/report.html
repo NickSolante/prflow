@@ -159,6 +159,22 @@ details.outside>.rel{padding-top:0;border-bottom:0}
 .cbox.done{color:var(--muted)}.cbox.done p{margin:0 0 .3rem;color:var(--fg);white-space:pre-wrap;max-width:44rem}
 .cbox .cmt{margin:0 0 .6rem;max-width:44rem}.cbox .cmt p{margin:.15rem 0 0;white-space:pre-wrap;color:var(--fg)}
 .cbox .who{font-weight:600;color:var(--fg)}
+.cbox.ci{border-left:3px solid var(--amber)}.cbox.ci.error{border-left-color:var(--delbar)}
+.cbox.ci p{margin:0 0 .3rem;max-width:44rem}
+.cbox.ci pre{margin:0;max-height:12rem;overflow:auto;white-space:pre-wrap;font:.8rem/1.45 var(--code);color:var(--fg)}
+details.gone>summary{cursor:pointer}
+details.gone>pre{margin:.4rem 0 0;padding:.4rem .6rem;max-height:20rem;overflow:auto;background:var(--del);border-left:3px solid var(--delbar);font:.8rem/1.45 var(--code);white-space:pre-wrap;overflow-wrap:anywhere}
+details.gone .more{font-size:.8rem;color:var(--muted)}
+details.ci{margin:.6rem 0;font-size:.86rem}
+details.ci>summary{cursor:pointer;width:max-content;color:var(--delbar);font-weight:600}
+details.ci>summary .note{font-weight:400;margin-left:.5rem}
+details.ci p{margin:.4rem 0}
+details.ci ul{margin:.3rem 0;padding-left:1.1rem;display:grid;gap:.2rem}
+details.ci li span{color:var(--muted)}
+details.ci li>a,details.ci li>code{font-family:var(--code)}
+details.ci button.v{font:inherit;font-family:var(--code);color:var(--accent);padding:0;background:none;border:0;cursor:pointer}
+a.issue{max-width:28rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}a.issue span{color:var(--muted);margin-left:.4rem}
+#code header .meta .hist.hot{color:var(--amber)}
 .cbox.pending{border-left:3px solid var(--amber)}.cbox.pending p{margin:0 0 .3rem;color:var(--fg);white-space:pre-wrap;max-width:44rem}
 .cbox.thread{border-left:3px solid var(--accent)}
 .cbox .acts a,.cbox .acts button.link{border:0;padding:0;background:none;color:var(--accent)}
@@ -525,6 +541,9 @@ const STORE = `prflow:${R.root}:${R.base}`;
 const canReview = !!(vsc && HOST.prUrl);
 let pending = Array.isArray(HOST.pending) ? HOST.pending.slice() : [];
 const threads = Array.isArray(HOST.threads) ? HOST.threads : [];
+// What CI found: failing checks, the lines they point at, and the issues this pull request closes.
+const ci = { failing: [], problems: [], issues: [], ...(HOST.ci || {}) };
+const ciIn = s => ci.problems.filter(p => p.path === s.file && p.line >= s.line && p.line <= s.end_line);
 let shown = null;
 const reviewList = h('div', {}), reviewStatus = h('span', {});
 const reviewSummary = h('textarea', { placeholder: 'Overall comment (optional, needed to request changes)', 'aria-label': 'Overall review comment' });
@@ -684,7 +703,7 @@ const when = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocale
 // Conversations and waiting comments, placed under the lines they are about.
 function lineNotes(sym, inner) {
   if (!inner || !sym.code) return;
-  inner.querySelectorAll('.cbox.thread, .cbox.pending').forEach(b => b.remove());
+  inner.querySelectorAll('.cbox.thread, .cbox.pending, .cbox.ci').forEach(b => b.remove());
   const last = sym.code.start + sym.code.lines.length - 1;
   const rowAt = n => [...inner.querySelectorAll('.ln')].find(r => { const a = r.querySelector('a.n'); return a && +a.dataset.line === n; });
   for (const t of threads.filter(t => t.path === sym.file && t.line >= sym.code.start && t.line <= last)) {
@@ -740,6 +759,10 @@ function lineNotes(sym, inner) {
       ? h('details', { class: 'cbox thread' }, h('summary', {}, `Resolved conversation, ${plural(t.comments.length, 'comment')}`), list, acts)
       : h('div', { class: 'cbox thread' }, list, acts));
   }
+  for (const p of ci.problems.filter(p => p.path === sym.file && p.line >= sym.code.start && p.line <= last)) {
+    const row = rowAt(p.line);
+    if (row) row.after(ciBox(p));
+  }
   for (const p of pending.filter(p => p.file === sym.file && p.line >= sym.code.start && p.line <= last)) {
     const row = rowAt(p.line);
     if (!row) continue;
@@ -747,6 +770,11 @@ function lineNotes(sym, inner) {
       h('button', { class: 'link', onclick: () => editPending(p, box) }, 'Edit'), h('button', { class: 'link', onclick: () => removePending(p.id) }, 'Remove')));
     row.after(box);
   }
+}
+function ciBox(p) {
+  const head = p.title && p.title !== p.path ? p.title : p.level === 'error' ? 'Failed in CI' : 'CI warning';
+  return h('div', { class: 'cbox ci ' + p.level }, h('p', { class: 'who' }, head), h('pre', {}, p.message),
+    h('div', { class: 'acts' }, h('span', {}, p.checks.join(', ')), p.url ? h('a', { href: p.url }, 'Open the check') : null));
 }
 const threadsIn = s => threads.filter(t => t.path === s.file && t.line >= s.line && t.line <= s.end_line);
 function talkText(s) {
@@ -1120,7 +1148,7 @@ function select(key, focusLine) {
       vsc && HOST.prUrl && sym.status !== 'unchanged' ? h('a', { class: 'open', href: '#', title: 'Write a comment on the first changed line. Hover a changed line and press + to pick another.', 'data-comment': sym.file, 'data-line': (sym.code && sym.code.changed.includes(focusLine) && focusLine) || (sym.code && sym.code.changed[0]) || sym.line }, 'Comment') : null,
       vsc && sym.status === 'changed' ? h('a', { class: 'open', href: '#', 'data-diff': sym.file, 'data-line': focusLine || sym.line }, 'Open diff') : null,
       url ? h('a', { class: 'open', href: url, 'data-file': sym.file, 'data-line': focusLine || sym.line }, vsc ? 'Open in editor' : `Open in ${R.editor === 'vscode' ? 'VS Code' : R.editor}`) : null),
-    h('div', { class: 'meta' }, h('span', {}, KIND[sym.kind] || sym.kind), h('span', { class: 'file', title: sym.file }, `${sym.file}:${lines(sym)}`), delta(sym)));
+    h('div', { class: 'meta' }, h('span', {}, KIND[sym.kind] || sym.kind), h('span', { class: 'file', title: sym.file }, `${sym.file}:${lines(sym)}`), delta(sym), historyNote(sym.file)));
   panel.replaceChildren(head);
   if ((sym.flags && sym.flags.length) || sym.signature) {
     panel.append(h('div', { class: 'flags' },
@@ -1176,6 +1204,17 @@ function select(key, focusLine) {
   if (placeCode) placeCode();
 }
 
+// How often the file changed in the year before this PR, from git.
+function historyNote(file) {
+  const t = (R.history || {})[file];
+  if (!t) return null;
+  if (!t.commits) return h('span', { class: 'hist', title: 'From git history before this PR' }, 'File untouched for a year before this PR');
+  const days = Math.max(0, Math.round((Date.now() / 1000 - t.last) / 86400));
+  const ago = days < 1 ? 'today' : days < 60 ? `${plural(days, 'day')} ago` : `${plural(Math.round(days / 30), 'month')} ago`;
+  return h('span', { class: 'hist' + (t.commits >= 12 ? ' hot' : ''), title: `From git history before this PR. Most changes by ${t.top}.` },
+    `File changed ${plural(t.commits, 'time')} in the past year${t.authors > 1 ? ` by ${t.authors} people` : ` by ${t.top}`}, last ${ago}`);
+}
+
 // A few words for the row; the code panel has the full sentence.
 function flagLabel(flags, warns) {
   const short = f => /^Signature changed, and/.test(f.text) ? 'callers not updated' : /^Used outside this PR, and no test/.test(f.text) ? 'no test'
@@ -1196,6 +1235,7 @@ function symRow(key, s) {
         h('span', { title: s.file }, dir(s.file)),
         h('span', { class: 'stale', hidden: 'hidden' }, 'changed since your review'),
         threadsIn(s).length ? h('span', { class: 'talk' }, talkText(s)) : null,
+        ciIn(s).length ? h('span', { class: 'flag' + (ciIn(s).some(p => p.level === 'error') ? '' : ' note'), title: ciIn(s).map(p => p.title || p.message).join('\n') }, ciIn(s).some(p => p.level === 'error') ? 'fails in CI' : 'CI warning') : null,
         warns || notes ? h('span', { class: 'flag' + (warns ? '' : ' note'), title: s.flags.map(f => f.text).join('\n') }, flagLabel(s.flags, warns)) : null,
         s.callers_total ? h('span', { class: 'out', title: 'Unchanged code outside this PR refers to this symbol' }, `${plural(s.callers_total, 'use')} outside this PR`) : null)));
 }
@@ -1218,6 +1258,25 @@ function runLine(lead, files, none, changed = [], show = 6) {
     vsc ? [h('button', { title: 'Runs these test files in a terminal', onclick: () => vsc.postMessage({ type: 'runTests', files }) }, files.length === 1 ? 'Run it' : `Run these ${files.length}`),
       h('button', { onclick: () => vsc.postMessage({ type: 'copyTests', files }) }, 'Copy command')] : null);
 }
+// Failing checks and what they point at. A problem in code this report shows opens there.
+function ciPanel() {
+  if (!ci.failing.length && !ci.problems.length) return null;
+  const errors = ci.problems.filter(p => p.level === 'error').length;
+  const item = p => {
+    const key = findSymbol(p.path, p.line), where = `${p.path}:${p.line}`;
+    const go = key ? h('button', { class: 'v', title: 'Show this line in the report', onclick: () => {
+      const fi = /^f(\d+):/.exec(key);
+      if (fi && showOrder[+fi[1]]) showOrder[+fi[1]]();
+      select(key, p.line);
+    } }, where) : editorUrl(p.path, p.line) ? h('a', { href: editorUrl(p.path, p.line), 'data-file': p.path, 'data-line': p.line }, where) : h('code', {}, where);
+    return h('li', { class: p.level }, go, ' ', h('span', {}, (p.title && p.title !== p.path ? p.title : p.message).split('\n')[0]));
+  };
+  return h('details', { class: 'ci' },
+    h('summary', {}, ci.failing.length ? `${plural(ci.failing.length, 'check')} failing` : 'Checks passing',
+      ci.problems.length ? h('span', { class: 'note' }, `${plural(ci.problems.length, errors === ci.problems.length ? 'failure' : 'problem')} on lines of code`) : null),
+    ci.failing.length ? h('p', {}, 'Failing: ', ci.failing.map((c, i) => [i ? ', ' : '', c.url ? h('a', { href: c.url }, c.name) : c.name])) : null,
+    ci.problems.length ? h('ul', {}, ci.problems.slice(0, 40).map(item)) : null);
+}
 const NOTES = {
   scip: 'Links are exact, from the SCIP index.',
   editor: "Links are exact, from the editor's language server.",
@@ -1230,12 +1289,14 @@ add(
     R.ticket ? [h('span', { class: 'to' }, 'for ticket'), R.ticket.url ? h('a', { class: 'ticket', href: R.ticket.url, title: 'Open the ticket' }, R.ticket.key) : h('code', { title: 'Set a ticket link in the settings to make this a link' }, R.ticket.key)] : null),
   HOST.prUrl || HOST.checks || HOST.decision ? h('div', { class: 'range' },
     HOST.prUrl ? h('a', { class: 'gh', href: HOST.prUrl, title: 'Open this pull request on GitHub' }, 'Open on GitHub ↗') : null,
+    ci.issues.map(i => h('a', { class: 'issue', href: i.url, title: `${i.title} (${i.state.toLowerCase()})` }, `Closes #${i.number}`, h('span', {}, i.title))),
     HOST.switchTo ? h('button', { class: 'gh', 'data-post': 'checkout', 'data-lock': '', title: 'Your files are on another branch, so links are matched by name. This stashes your changes and switches to the pull request, so the editor resolves links exactly. Return switches you back.' }, `Switch to ${HOST.switchTo}`) : null,
     HOST.returnTo ? h('button', { class: 'gh', 'data-post': 'return', 'data-lock': '', title: 'Switch back and restore the changes stashed when you switched' }, `Return to ${HOST.returnTo}`) : null,
     HOST.checks ? h('a', { class: 'state ' + ({ SUCCESS: 'good', FAILURE: 'bad', ERROR: 'bad' }[HOST.checks] || ''), href: HOST.prUrl + '/checks' },
       ({ SUCCESS: 'Checks passing', FAILURE: 'Checks failing', ERROR: 'Checks failing', PENDING: 'Checks running', EXPECTED: 'Checks running' }[HOST.checks] || 'Checks: ' + HOST.checks.toLowerCase())) : null,
     HOST.decision ? h('span', { class: 'state ' + ({ APPROVED: 'good', CHANGES_REQUESTED: 'bad' }[HOST.decision] || '') },
       ({ APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' }[HOST.decision] || HOST.decision)) : null) : null,
+  ciPanel(),
   h('ul', { class: 'facts' },
     h('li', {}, h('b', {}, R.files_changed), ` ${R.files_changed === 1 ? 'file' : 'files'} changed`),
     h('li', {}, h('b', {}, R.symbols_changed), ` ${R.symbols_changed === 1 ? 'symbol' : 'symbols'} changed`),
@@ -1459,10 +1520,16 @@ function table(title, lead, group, rows, tests) {
 }
 table('Isolated changes', 'Not connected to any other changed symbol.', 'iso', R.isolated, R.isolated_run_tests || []);
 table('Changed tests', 'Test code that is not tied to one of the flows above.', 'test', R.tests);
+// What was removed, folded under its name, as GitHub shows it in red.
+function gone(label, code, total) {
+  if (!code || !code.length) return label;
+  const more = total > code.length ? h('div', { class: 'more' }, `and ${total - code.length} more lines`) : null;
+  return h('details', { class: 'gone' }, h('summary', {}, label), h('pre', {}, code.join('\n')), more);
+}
 if (R.deleted && R.deleted.length) {
   add(h('h2', {}, 'Removed symbols'), h('p', { class: 'note' }, 'Mentions are matched by name, so treat them as leads to check.'),
     h('table', {}, h('tr', {}, h('th', {}, 'Symbol'), h('th', {}, 'Was at'), h('th', {}, 'Note')),
-      R.deleted.map(d => h('tr', {}, h('td', {}, h('code', {}, d.name), ' ', h('span', { class: 'note' }, KIND[d.kind] || d.kind)),
+      R.deleted.map(d => h('tr', {}, h('td', {}, gone([h('code', {}, d.name), ' ', h('span', { class: 'note' }, KIND[d.kind] || d.kind)], d.code)),
         h('td', { class: 'mono' }, `${d.file}:${d.line}`),
         h('td', {}, d.moved_to ? ['moved to ', h('code', {}, d.moved_to)]
           : !d.mentions_total ? 'no remaining mentions found'
@@ -1480,7 +1547,7 @@ if (R.unlinked_requests.length) {
 if (R.other_files.length) {
   add(h('h2', {}, 'Other files'), h('table', {},
     h('tr', {}, h('th', {}, 'File'), h('th', {}, 'Change'), h('th', {}, 'Note')),
-    R.other_files.map(f => h('tr', {}, h('td', {}, h('code', {}, f.path)), h('td', {}, `+${f.added} −${f.removed}`), h('td', {}, f.note)))));
+    R.other_files.map(f => h('tr', {}, h('td', {}, gone(h('code', {}, f.path), f.removed_code, f.removed)), h('td', {}, `+${f.added} −${f.removed}`), h('td', {}, f.note)))));
 }
 
 refreshProgress();

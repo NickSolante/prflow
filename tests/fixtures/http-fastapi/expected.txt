@@ -1,8 +1,8 @@
 links: names
 
 flow 1: fetchUser
-  1. fetchUser [function changed]
-  2. get_user [function changed] signature: (user_id: int) => (user_id: int, expand: str = "") note: Signature changed
+  1. fetchUser [function changed] +1 -1
+  2. get_user [function changed] +2 -2 signature: (user_id: int) => (user_id: int, expand: str = "") note: Signature changed
   fetchUser calls get_user via GET /api/users/:param at 4
   sequence from fetchUser:
       participant caller as Caller
@@ -12,8 +12,8 @@ flow 1: fetchUser
       p0->>p1: GET /api/users/:param [changed]
 
 flow 2: createUser
-  1. createUser [function changed] signature: (name: string) => (name: string, email: string) note: Signature changed
-  2. create_user [function changed]
+  1. createUser [function changed] +2 -2 signature: (name: string) => (name: string, email: string) note: Signature changed
+  2. create_user [function changed] +1 -1
   createUser calls create_user via POST /api/users at 8
   sequence from createUser:
       participant caller as Caller

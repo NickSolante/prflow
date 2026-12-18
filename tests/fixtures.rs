@@ -41,7 +41,7 @@ fn text(v: &Value) -> &str {
 }
 
 fn symbol(s: &Value) -> String {
-    let mut out = format!("{} [{} {}]", text(&s["name"]), text(&s["kind"]), text(&s["status"]));
+    let mut out = format!("{} [{} {}] +{} -{}", text(&s["name"]), text(&s["kind"]), text(&s["status"]), s["added"], s["removed"]);
     if s["callers_total"].as_u64().unwrap_or(0) > 0 {
         let names: Vec<&str> = s["callers"].as_array().map(|a| a.iter().map(|c| text(&c["name"])).collect()).unwrap_or_default();
         let _ = write!(out, " outside: {}", names.join(", "));
@@ -113,7 +113,8 @@ fn digest(report: &Value) -> String {
                     format!("still mentioned at {}", at.join(", "))
                 }
             };
-            let _ = writeln!(o, "  {} [{}] {note}", text(&d["name"]), text(&d["kind"]));
+            let code = d["code"].as_array().map_or(0, |c| c.len());
+            let _ = writeln!(o, "  {} [{}] {note}, {code} lines of code", text(&d["name"]), text(&d["kind"]));
         }
     }
     let unlinked = report["unlinked_requests"].as_array().unwrap();
@@ -128,7 +129,8 @@ fn digest(report: &Value) -> String {
     if !other.is_empty() {
         let _ = writeln!(o, "\nother files:");
         for f in other {
-            let _ = writeln!(o, "  {} ({})", text(&f["path"]), text(&f["note"]));
+            let code = f["removed_code"].as_array().map_or(0, |c| c.len());
+            let _ = writeln!(o, "  {} ({}) -{}, {code} lines of code", text(&f["path"]), text(&f["note"]), f["removed"]);
         }
     }
     o
@@ -162,6 +164,10 @@ fn check(case: &str) {
     let _ = fs::remove_dir_all(&repo);
     assert!(out.status.success(), "prflow failed: {}", String::from_utf8_lossy(&out.stderr));
     let report: Value = serde_json::from_slice(&out.stdout).expect("prflow should print JSON");
+    // The "before" commit is the only history: one commit, by one person, for each file the change modifies.
+    for (file, h) in report["history"].as_object().into_iter().flatten() {
+        assert_eq!((h["commits"].as_u64(), h["authors"].as_u64()), (Some(1), Some(1)), "history of {file}");
+    }
     let actual = digest(&report);
 
     let expected_path = fixture.join("expected.txt");

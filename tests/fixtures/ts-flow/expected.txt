@@ -1,18 +1,18 @@
 links: names
 
 flow 1: UsersController.createBulk
-  1. UsersController.createBulk [method new]
-  2. UsersService.createMany [method new]
-  3. UsersService.create [method changed] outside: UsersController.create
-  4. assertInvite [function new]
-  5. isValidInvite [function new]
-  6. normalise [function new]
-  7. VALID [const new]
-  8. CreateUserDto [interface changed] outside: UsersController.create, User, UsersRepository.save
-  9. Notifier.userCreated [method unchanged]
-  10. MailService.send [method changed] signature: (to: string, subject: string): void => (to: string, subject: string, invited = false): void note: Signature changed
-  11. renderSubject [function new]
-  12. UsersService.logSkipped [method new]
+  1. UsersController.createBulk [method new] +4 -0
+  2. UsersService.createMany [method new] +7 -0
+  3. UsersService.create [method changed] +6 -1 outside: UsersController.create
+  4. assertInvite [function new] +5 -0
+  5. isValidInvite [function new] +3 -0
+  6. normalise [function new] +3 -0
+  7. VALID [const new] +1 -0
+  8. CreateUserDto [interface changed] +1 -0 outside: UsersController.create, User, UsersRepository.save
+  9. Notifier.userCreated [method unchanged] +0 -0
+  10. MailService.send [method changed] +2 -2 signature: (to: string, subject: string): void => (to: string, subject: string, invited = false): void note: Signature changed
+  11. renderSubject [function new] +3 -0
+  12. UsersService.logSkipped [method new] +3 -0
   UsersController.createBulk calls UsersService.createMany at 16
   UsersController.createBulk uses CreateUserDto at 15
   UsersService.createMany calls UsersService.create at 28
@@ -54,12 +54,12 @@ flow 1: UsersController.createBulk
   run: src/users/users.service.spec.ts
 
 isolated:
-  HealthController.check [method changed]
-  slugify [function changed]
+  HealthController.check [method changed] +1 -1
+  slugify [function changed] +1 -1
 
 removed:
-  legacy [function] no mentions
+  legacy [function] no mentions, 1 lines of code
 
 other files:
-  README.md (not a supported source file)
-  src/utils/legacy.ts (deleted)
+  README.md (not a supported source file) -0, 0 lines of code
+  src/utils/legacy.ts (deleted) -1, 1 lines of code

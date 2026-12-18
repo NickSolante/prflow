@@ -121,6 +121,7 @@ fn main() -> Result<()> {
         git::merge_base(&root, &base, cli.head.as_deref().unwrap_or("HEAD"))?
     };
     let diffs = git::diff(&root, &from, cli.head.as_deref())?;
+    let history = git::history(&root, &from, &diffs);
 
     let mut scip_files = Vec::new();
     for f in &cli.scip {
@@ -195,11 +196,13 @@ fn main() -> Result<()> {
                 }
             }
             if h.old_nonblank > 0 {
+                // Top-level code (an export, a statement) counts as the file's top level, as added lines do.
+                let at = |l: usize| file.def_at_line(l).or(file.is_toplevel_code(l).then_some(0));
                 let def = if h.new_count > 0 {
-                    file.def_at_line(h.new_start)
+                    at(h.new_start)
                 } else {
                     // Pure deletion between new_start and new_start + 1.
-                    file.def_at_line(h.new_start).filter(|&a| file.def_at_line(h.new_start + 1) == Some(a))
+                    at(h.new_start).filter(|&a| at(h.new_start + 1) == Some(a))
                 };
                 if let Some(def) = def {
                     touched.entry(def).or_default().removed += h.old_nonblank;
@@ -435,6 +438,7 @@ If the index was built in a subdirectory, pass --scip-root."
         deleted,
         unlinked_requests: unlinked,
         other_files: other,
+        history,
     };
 
     lap("build report");
@@ -484,14 +488,14 @@ fn find_deleted(
         let Some((old_path, old)) = before.get(&d.path) else { continue };
         let gone = d.status == git::Status::Deleted;
         let language = old.lang;
-        let removed: HashSet<usize> = d.hunks.iter().flat_map(|h| h.old_start..h.old_start + h.old_count).collect();
+        let removed: HashMap<usize, &String> = d.hunks.iter().flat_map(|h| (h.old_start..).zip(&h.removed)).collect();
         let new_file = if gone { None } else { ws.load(&d.path) };
         let mut covered_to = 0;
         for def in old.defs.iter().skip(1) {
             if matches!(def.kind, lang::Kind::Impl | lang::Kind::Namespace) || def.test || def.end_line <= covered_to {
                 continue;
             }
-            if !(def.start_line..=def.end_line).all(|l| removed.contains(&l)) {
+            if !(def.start_line..=def.end_line).all(|l| removed.contains_key(&l)) {
                 continue;
             }
             let same = |n: &lang::Def| n.name == def.name && n.container == def.container && n.kind == def.kind;
@@ -526,6 +530,7 @@ fn find_deleted(
                 moved_to,
                 mentions: mentions.into_iter().map(|(file, line)| report::Location { file, line }).collect(),
                 mentions_total: total,
+                code: (def.start_line..=def.end_line).map(|l| removed[&l].clone()).collect(),
             });
         }
     }

@@ -1,8 +1,8 @@
 links: names
 
 flow 1: addUser
-  1. addUser [function changed] signature: (name: string) => (name: string, admin: boolean) note: Signature changed
-  2. createUser [function changed] outside: main warn: Used outside this PR, and no test appears to refer to it
+  1. addUser [function changed] +2 -2 signature: (name: string) => (name: string, admin: boolean) note: Signature changed
+  2. createUser [function changed] +4 -0 outside: main warn: Used outside this PR, and no test appears to refer to it
   addUser calls createUser via POST /users at 8
   sequence from addUser:
       participant caller as Caller
@@ -12,8 +12,8 @@ flow 1: addUser
       p0->>p1: POST /users [changed]
 
 flow 2: loadUser
-  1. loadUser [function changed]
-  2. showUser [function changed] outside: main warn: Used outside this PR, and no test appears to refer to it
+  1. loadUser [function changed] +1 -1
+  2. showUser [function changed] +2 -1 outside: main warn: Used outside this PR, and no test appears to refer to it
   loadUser calls showUser via GET /users/:param at 4
   sequence from loadUser:
       participant caller as Caller

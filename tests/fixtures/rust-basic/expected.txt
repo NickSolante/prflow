@@ -1,10 +1,10 @@
 links: names
 
 flow 1: price
-  1. price [function changed] signature: (cart: &Cart) -> u32 => (cart: &Cart, tax: u32) -> u32 note: Signature changed
-  2. round [function new]
-  3. Cart.total [method changed]
-  4. Cart [struct changed]
+  1. price [function changed] +6 -2 signature: (cart: &Cart) -> u32 => (cart: &Cart, tax: u32) -> u32 note: Signature changed
+  2. round [function new] +2 -0
+  3. Cart.total [method changed] +2 -1
+  4. Cart [struct changed] +1 -0
   price calls round at 15
   price calls Cart.total at 15,17
   price uses Cart at 13,17
@@ -20,10 +20,10 @@ flow 1: price
       p0->>p1: total() [changed]
 
 isolated:
-  label [function changed]
+  label [function changed] +1 -1
 
 tests:
-  tests.prices [function new]
+  tests.prices [function new] +4 -0
 
 tests to run for isolated changes:
   src/lib.rs

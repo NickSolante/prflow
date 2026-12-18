@@ -493,6 +493,41 @@ const FILES_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $afte
     files(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
   } }
 }`;
+// Asked apart from the details, so a failure here hides only these and not the whole state.
+const CI_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    closingIssuesReferences(first: 5) { nodes { number title url state } }
+    commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 50) { nodes {
+      ... on CheckRun { name conclusion detailsUrl annotations(first: 30) { nodes { path title message annotationLevel location { start { line } end { line } } } } }
+      ... on StatusContext { context state targetUrl }
+    } } } } } }
+  } }
+}`;
+const FAILED = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED', 'ERROR'];
+/** Failing checks, the problems they point at in the code, and the issues the pull request closes. */
+async function prChecks(pr) {
+  const data = await githubGraphql(CI_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number });
+  const p = data && data.repository && data.repository.pullRequest;
+  if (!p) return null;
+  const nodes = c => (c && c.nodes ? c.nodes.filter(Boolean) : []);
+  const last = nodes(p.commits)[0], rollup = last && last.commit.statusCheckRollup;
+  const runs = nodes(rollup && rollup.contexts);
+  const problems = new Map();
+  for (const r of runs) for (const a of nodes(r.annotations)) {
+    // Job-level notes (exit codes, runner capacity) are filed under ".github" and say nothing about the code.
+    if (a.path === '.github' || a.annotationLevel === 'NOTICE' || !a.location) continue;
+    const line = a.location.start.line, key = `${a.path}:${line}:${a.message}`;
+    // A test matrix reports the same problem once per job.
+    const seen = problems.get(key);
+    if (seen) { if (!seen.checks.includes(r.name)) seen.checks.push(r.name); continue; }
+    problems.set(key, { path: a.path, line, level: a.annotationLevel === 'FAILURE' ? 'error' : 'warning', title: a.title || '', message: a.message || '', checks: [r.name], url: r.detailsUrl || '' });
+  }
+  return {
+    failing: runs.filter(r => FAILED.includes(r.conclusion || r.state)).map(r => ({ name: r.name || r.context, url: r.detailsUrl || r.targetUrl || '' })),
+    problems: [...problems.values()],
+    issues: nodes(p.closingIssuesReferences).map(i => ({ number: i.number, title: i.title || '', url: i.url, state: i.state || '' })),
+  };
+}
 /** Paths of the pull request's files you have marked Viewed on GitHub, or null when they cannot all be read. */
 async function viewedFiles(pr) {
   const out = [];
@@ -525,7 +560,10 @@ async function prHead(pr) {
  */
 async function prDetails(pr) {
   const vars = { owner: pr.owner, repo: pr.repo, number: pr.number };
-  const data = await githubGraphql(DETAILS_QUERY, vars);
+  const [data, ci] = await Promise.all([githubGraphql(DETAILS_QUERY, vars), prChecks(pr).catch(e => {
+    if (log) log.appendLine(`checks: ${e.message || e}`);
+    return null;
+  })]);
   const p = data && data.repository && data.repository.pullRequest;
   if (!p) return null;
   const login = a => (a ? a.login : 'unknown');
@@ -554,6 +592,7 @@ async function prDetails(pr) {
     headOid: p.headRefOid,
     decision: p.reviewDecision || '',
     checks: (last && last.commit.statusCheckRollup && last.commit.statusCheckRollup.state) || '',
+    ci,
     description: { title: p.title || '', author: login(p.author), at: p.createdAt || '', body: p.body || '', html: p.bodyHTML || '' },
     discussion,
     lastReview: mine && mine.state !== 'PENDING' && mine.commit ? { oid: mine.commit.oid, at: mine.submittedAt || '', state: mine.state } : null,
@@ -982,7 +1021,7 @@ async function showReport(view) {
       // Ticks made in earlier sessions for this pull request or branch.
       reviewed: workspaceState.get(ticksKey(), {}), prUrl: view.prUrl || '',
       pending: workspaceState.get(pendingKey, []),
-      threads: details ? details.threads : [], checks: details ? details.checks : '', decision: details ? details.decision : '',
+      threads: details ? details.threads : [], checks: details ? details.checks : '', ci: details ? details.ci : null, decision: details ? details.decision : '',
       description: details ? details.description : null, discussion: details ? details.discussion : [],
       viewed: details ? details.viewed : [], viewedTotal: details ? details.filesTotal : 0,
       syncViewed: !!(details && details.filesComplete && wholePr()),

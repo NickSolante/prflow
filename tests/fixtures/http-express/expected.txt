@@ -1,12 +1,12 @@
 links: names
 
 flow 1: inviteUser
-  1. inviteUser [function changed]
-  2. register [function changed]
-  3. listUsers [function changed]
-  4. itemById [function new]
-  5. itemByName [function new]
-  6. loadUsers [function changed]
+  1. inviteUser [function changed] +2 -1
+  2. register [function changed] +3 -1
+  3. listUsers [function changed] +3 -1
+  4. itemById [function new] +3 -0
+  5. itemByName [function new] +2 -0
+  6. loadUsers [function changed] +2 -2
   inviteUser calls register via POST /api/users/:param/invite at 9
   register uses listUsers at 4
   register uses itemById at 5
@@ -26,9 +26,9 @@ flow 1: inviteUser
       p0->>p1: GET /api/users [changed]
 
 isolated:
-  loadFrom [function new]
-  loadReports [function new]
-  loadItem [function new]
+  loadFrom [function new] +3 -0
+  loadReports [function new] +3 -0
+  loadItem [function new] +2 -0
 
 unlinked requests:
   GET (runtime URL) in loadFrom: URL built at runtime

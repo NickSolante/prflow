@@ -1,9 +1,9 @@
 links: names
 
 flow 1: price
-  1. price [function changed] signature: (cart) => (cart, tax=0) note: Signature changed
-  2. Cart.total [method changed]
-  3. Cart.rounded [method new]
+  1. price [function changed] +3 -0 signature: (cart) => (cart, tax=0) note: Signature changed
+  2. Cart.total [method changed] +1 -1
+  3. Cart.rounded [method new] +2 -0
   price calls Cart.total at 17,18
   Cart.total calls Cart.rounded at 9
   sequence from price:
@@ -18,4 +18,4 @@ flow 1: price
       p0->>p1: total() [changed]
 
 isolated:
-  LIMIT [const changed]
+  LIMIT [const changed] +1 -1

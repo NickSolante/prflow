@@ -2,6 +2,19 @@
 
 Each release's notes on GitHub are its section here. Add a section for the new version before tagging it; the release fails without one.
 
+## Unreleased
+
+In the report:
+
+- **What CI found.** When checks fail, the header lists the failing checks and the lines they point at, such as a failing test or a lint warning. A problem in code the report shows opens there, and appears under its line in the code panel and as **fails in CI** on the symbol's row. The same failure from several jobs of a test matrix shows once.
+- **Linked issues.** An issue the pull request closes shows in the header with its title. Nothing shows when there is none.
+- **File history.** The code panel says how often the symbol's file changed in the year before the pull request, by how many people, and when last, so code that changes a lot stands out. This comes from git, so it is in the command-line report too.
+- **Removed code you can read.** Each removed symbol and each deleted file folds open to show its old code in red, as GitHub does. Before, they were listed by name only.
+
+Fixed:
+
+- A removed line of top-level code, such as an `export * from` line, now counts in the file's top-level row, so its numbers match GitHub's.
+
 ## 0.12.5
 
 In the sidebar:

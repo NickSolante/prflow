@@ -90,6 +90,9 @@ pub struct Deleted {
     /// Places that still mention the name (inferred by name, not exact).
     pub mentions: Vec<Location>,
     pub mentions_total: usize,
+    /// Its code as it was, so the report can show what went.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub code: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -176,6 +179,9 @@ pub struct OtherFile {
     pub added: usize,
     pub removed: usize,
     pub note: String,
+    /// A deleted file's old content, up to 400 lines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_code: Vec<String>,
 }
 
 /// Issue key found in the branch name, such as ABC-123.
@@ -216,6 +222,9 @@ pub struct Report {
     /// Requests in changed code that did not link to a route handler.
     pub unlinked_requests: Vec<UnlinkedRequest>,
     pub other_files: Vec<OtherFile>,
+    /// For each file the PR modifies, how it changed in the year before.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub history: std::collections::BTreeMap<String, crate::git::History>,
 }
 
 pub fn status_of(changes: &HashMap<DefId, Change>, id: DefId) -> &'static str {
@@ -393,7 +402,8 @@ pub fn risk(s: &Sym) -> usize {
 }
 
 pub fn other_file(d: &FileDiff, note: &str) -> OtherFile {
-    OtherFile { path: d.path.clone(), status: d.status, added: d.added, removed: d.removed, note: note.to_string() }
+    let removed_code = if d.status == Status::Deleted { d.hunks.iter().flat_map(|h| h.removed.iter().cloned()).take(400).collect() } else { Vec::new() };
+    OtherFile { path: d.path.clone(), status: d.status, added: d.added, removed: d.removed, note: note.to_string(), removed_code }
 }
 
 /// Paths of changed test files that reference any symbol in `nodes`.
