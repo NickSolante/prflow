@@ -1,6 +1,6 @@
 # Tests prflow, then builds the VS Code extension with the prflow binary bundled, once per
 # kind of machine. Each run keeps the .vsix files as artifacts; pushing a tag such as
-# v0.13.0 also publishes them on a GitHub release.
+# v0.13.1 also publishes them on a GitHub release.
 name: Extension
 
 on:
