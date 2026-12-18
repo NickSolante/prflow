@@ -2,7 +2,7 @@
 
 Each release's notes on GitHub are its section here. Add a section for the new version before tagging it; the release fails without one.
 
-## Unreleased
+## 0.13.0
 
 In the report:
 
