@@ -852,6 +852,12 @@ async function openDiff(root, base, head, file, line, exact = false) {
     if (fs.existsSync(full)) await vscode.window.showTextDocument(uri, { viewColumn: vscode.ViewColumn.Beside, selection: at });
     return;
   }
+  // A deleted file has nothing to compare with: show it as it was.
+  const still = head ? await gitSucceeds(root, ['cat-file', '-e', `${head}:${file}`]) : fs.existsSync(full);
+  if (!still) {
+    await vscode.window.showTextDocument(api.toGitUri(uri, mergeBase), { viewColumn: vscode.ViewColumn.Beside, selection: at });
+    return;
+  }
   const right = head ? api.toGitUri(uri, head) : uri;
   await vscode.commands.executeCommand('vscode.diff', api.toGitUri(uri, mergeBase), right,
     `${path.basename(file)} (${/^[0-9a-f]{40}$/.test(base) ? base.slice(0, 8) : base} to ${head || 'working tree'})`, { viewColumn: vscode.ViewColumn.Beside, selection: at });

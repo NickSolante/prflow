@@ -5,9 +5,11 @@ isolated:
   slugify [function changed] +2 -1
 
 removed:
+  legacyTwo [function] no mentions, 1 lines of code
   oldFormat [function] no mentions, 3 lines of code
   titleCase [function] still mentioned at src/health.controller.ts:8, 3 lines of code
   unusedHelper [function] no mentions, 3 lines of code
 
 other files:
+  src/utils/legacy.ts (code removed, no remaining symbol touched) -2, 2 lines of code
   src/utils/old-format.ts (deleted) -3, 3 lines of code

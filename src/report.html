@@ -163,6 +163,7 @@ details.outside>.rel{padding-top:0;border-bottom:0}
 .cbox.ci p{margin:0 0 .3rem;max-width:44rem}
 .cbox.ci pre{margin:0;max-height:12rem;overflow:auto;white-space:pre-wrap;font:.8rem/1.45 var(--code);color:var(--fg)}
 details.gone>summary{cursor:pointer}
+td a.diff{display:block;margin-top:.2rem;white-space:nowrap}
 details.gone>pre{margin:.4rem 0 0;padding:.4rem .6rem;max-height:20rem;overflow:auto;background:var(--del);border-left:3px solid var(--delbar);font:.8rem/1.45 var(--code);white-space:pre-wrap;overflow-wrap:anywhere}
 details.gone .more{font-size:.8rem;color:var(--muted)}
 details.ci{margin:.6rem 0;font-size:.86rem}
@@ -1547,7 +1548,8 @@ if (R.unlinked_requests.length) {
 if (R.other_files.length) {
   add(h('h2', {}, 'Other files'), h('table', {},
     h('tr', {}, h('th', {}, 'File'), h('th', {}, 'Change'), h('th', {}, 'Note')),
-    R.other_files.map(f => h('tr', {}, h('td', {}, gone(h('code', {}, f.path), f.removed_code, f.removed)), h('td', {}, `+${f.added} −${f.removed}`), h('td', {}, f.note)))));
+    R.other_files.map(f => h('tr', {}, h('td', {}, gone(h('code', {}, f.path), f.removed_code, f.removed)), h('td', {}, `+${f.added} −${f.removed}`),
+      h('td', {}, f.note, vsc ? h('a', { class: 'diff', href: '#', 'data-diff': f.path, 'data-line': f.line || 1, title: f.status === 'deleted' ? 'Open the file as it was' : 'Open this file in the diff view' }, f.status === 'deleted' ? 'Open old file' : 'Open diff') : null)))));
 }
 
 refreshProgress();

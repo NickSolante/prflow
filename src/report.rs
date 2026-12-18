@@ -179,9 +179,12 @@ pub struct OtherFile {
     pub added: usize,
     pub removed: usize,
     pub note: String,
-    /// A deleted file's old content, up to 400 lines.
+    /// What a file that only lost lines lost (all of it, for a deleted file), up to 400 lines.
+    /// Separate places are divided by a "⋯" line.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed_code: Vec<String>,
+    /// First changed line, for opening the diff there.
+    pub line: usize,
 }
 
 /// Issue key found in the branch name, such as ABC-123.
@@ -402,8 +405,14 @@ pub fn risk(s: &Sym) -> usize {
 }
 
 pub fn other_file(d: &FileDiff, note: &str) -> OtherFile {
-    let removed_code = if d.status == Status::Deleted { d.hunks.iter().flat_map(|h| h.removed.iter().cloned()).take(400).collect() } else { Vec::new() };
-    OtherFile { path: d.path.clone(), status: d.status, added: d.added, removed: d.removed, note: note.to_string(), removed_code }
+    let removed_code = if d.added == 0 && !d.binary {
+        let sep = |i: usize| (i > 0).then(|| "⋯".to_string());
+        d.hunks.iter().enumerate().flat_map(|(i, h)| sep(i).into_iter().chain(h.removed.iter().cloned())).take(400).collect()
+    } else {
+        Vec::new()
+    };
+    let line = d.hunks.first().map_or(1, |h| h.new_start.max(1));
+    OtherFile { path: d.path.clone(), status: d.status, added: d.added, removed: d.removed, note: note.to_string(), removed_code, line }
 }
 
 /// Paths of changed test files that reference any symbol in `nodes`.

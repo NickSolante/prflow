@@ -2,6 +2,13 @@
 
 Each release's notes on GitHub are its section here. Add a section for the new version before tagging it; the release fails without one.
 
+## Unreleased
+
+In the report:
+
+- Every row under **Other files** has **Open diff**, which opens that file in VS Code's diff view at its first change. For a deleted file it is **Open old file**.
+- A file that only lost lines, such as one marked "code removed, no remaining symbol touched", folds open to show what was removed, as deleted files do.
+
 ## 0.13.0
 
 In the report:
