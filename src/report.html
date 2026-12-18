@@ -164,8 +164,9 @@ details.outside>.rel{padding-top:0;border-bottom:0}
 .cbox.ci pre{margin:0;max-height:12rem;overflow:auto;white-space:pre-wrap;font:.8rem/1.45 var(--code);color:var(--fg)}
 details.gone>summary{cursor:pointer}
 td a.diff{display:block;margin-top:.2rem;white-space:nowrap}
-details.gone>pre{margin:.4rem 0 0;padding:.4rem .6rem;max-height:20rem;overflow:auto;background:var(--del);border-left:3px solid var(--delbar);font:.8rem/1.45 var(--code);white-space:pre-wrap;overflow-wrap:anywhere}
-details.gone .more{font-size:.8rem;color:var(--muted)}
+tr.gone>td{padding-top:0}
+tr.gone pre{margin:.4rem 0 0;padding:.4rem .6rem;max-height:20rem;overflow:auto;background:var(--del);border-left:3px solid var(--delbar);font:.8rem/1.45 var(--code);white-space:pre-wrap;overflow-wrap:anywhere}
+tr.gone .more{font-size:.8rem;color:var(--muted)}
 details.ci{margin:.6rem 0;font-size:.86rem}
 details.ci>summary{cursor:pointer;width:max-content;color:var(--delbar);font-weight:600}
 details.ci>summary .note{font-weight:400;margin-left:.5rem}
@@ -1522,21 +1523,24 @@ function table(title, lead, group, rows, tests) {
 table('Isolated changes', 'Not connected to any other changed symbol.', 'iso', R.isolated, R.isolated_run_tests || []);
 table('Changed tests', 'Test code that is not tied to one of the flows above.', 'test', R.tests);
 // What was removed, folded under its name, as GitHub shows it in red.
-function gone(label, code, total) {
-  if (!code || !code.length) return label;
+// A table row whose removed code folds open in a full-width row under it, as GitHub shows it in red.
+// The code gets its own row so its long lines never squeeze the other columns.
+function goneRows(label, cells, code, total) {
+  if (!code || !code.length) return h('tr', {}, h('td', {}, label), cells);
   const more = total > code.length ? h('div', { class: 'more' }, `and ${total - code.length} more lines`) : null;
-  return h('details', { class: 'gone' }, h('summary', {}, label), h('pre', {}, code.join('\n')), more);
+  const body = h('tr', { class: 'gone', hidden: 'hidden' }, h('td', { colspan: 1 + cells.length }, h('pre', {}, code.join('\n')), more));
+  return [h('tr', {}, h('td', {}, h('details', { class: 'gone', ontoggle: e => { body.hidden = !e.currentTarget.open; } }, h('summary', {}, label))), cells), body];
 }
 if (R.deleted && R.deleted.length) {
   add(h('h2', {}, 'Removed symbols'), h('p', { class: 'note' }, 'Mentions are matched by name, so treat them as leads to check.'),
     h('table', {}, h('tr', {}, h('th', {}, 'Symbol'), h('th', {}, 'Was at'), h('th', {}, 'Note')),
-      R.deleted.map(d => h('tr', {}, h('td', {}, gone([h('code', {}, d.name), ' ', h('span', { class: 'note' }, KIND[d.kind] || d.kind)], d.code)),
+      R.deleted.map(d => goneRows([h('code', {}, dotted(d.name)), ' ', h('span', { class: 'note' }, KIND[d.kind] || d.kind)], [
         h('td', { class: 'mono' }, `${d.file}:${d.line}`),
         h('td', {}, d.moved_to ? ['moved to ', h('code', {}, d.moved_to)]
           : !d.mentions_total ? 'no remaining mentions found'
           : [h('span', { class: 'warn' }, 'possibly still referenced'), ' at ',
              d.mentions.map((m, i) => [i ? ', ' : '', (() => { const u = editorUrl(m.file, m.line); return u ? h('a', { href: u, 'data-file': m.file, 'data-line': m.line }, `${m.file}:${m.line}`) : `${m.file}:${m.line}`; })()]),
-             d.mentions_total > d.mentions.length ? ` and ${d.mentions_total - d.mentions.length} more` : ''])))));
+             d.mentions_total > d.mentions.length ? ` and ${d.mentions_total - d.mentions.length} more` : ''])], d.code))));
 }
 if (R.unlinked_requests.length) {
   add(h('h2', {}, 'Requests not linked'), h('table', {},
@@ -1548,8 +1552,8 @@ if (R.unlinked_requests.length) {
 if (R.other_files.length) {
   add(h('h2', {}, 'Other files'), h('table', {},
     h('tr', {}, h('th', {}, 'File'), h('th', {}, 'Change'), h('th', {}, 'Note')),
-    R.other_files.map(f => h('tr', {}, h('td', {}, gone(h('code', {}, f.path), f.removed_code, f.removed)), h('td', {}, `+${f.added} −${f.removed}`),
-      h('td', {}, f.note, vsc ? h('a', { class: 'diff', href: '#', 'data-diff': f.path, 'data-line': f.line || 1, title: f.status === 'deleted' ? 'Open the file as it was' : 'Open this file in the diff view' }, f.status === 'deleted' ? 'Open old file' : 'Open diff') : null)))));
+    R.other_files.map(f => goneRows(h('code', {}, f.path), [h('td', {}, `+${f.added} −${f.removed}`),
+      h('td', {}, f.note, vsc ? h('a', { class: 'diff', href: '#', 'data-diff': f.path, 'data-line': f.line || 1, title: f.status === 'deleted' ? 'Open the file as it was' : 'Open this file in the diff view' }, f.status === 'deleted' ? 'Open old file' : 'Open diff') : null)], f.removed_code, f.removed))));
 }
 
 refreshProgress();

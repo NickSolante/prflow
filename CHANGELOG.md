@@ -9,6 +9,10 @@ In the report:
 - Every row under **Other files** has **Open diff**, which opens that file in VS Code's diff view at its first change. For a deleted file it is **Open old file**.
 - A file that only lost lines, such as one marked "code removed, no remaining symbol touched", folds open to show what was removed, as deleted files do.
 
+Fixed:
+
+- Opening the removed code of a symbol or file no longer squeezes the other columns of its table. The code opens in a full-width row underneath, and long names wrap after a dot.
+
 ## 0.13.0
 
 In the report:
