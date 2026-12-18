@@ -1,0 +1,46 @@
+name: Bug report
+description: Something in the report or the extension is wrong or broken.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please don't paste code you aren't allowed to share. A small made-up example is best.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - VS Code extension
+        - prflow command
+        - Both
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release, such as 0.13.0. VS Code shows it in the Extensions view.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Machine and editor
+      description: For example macOS 15 on Apple silicon, VS Code 1.107.
+  - type: input
+    id: language
+    attributes:
+      label: Language of the code under review
+      description: TypeScript, Rust, Python, Go, or another.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      description: Steps, or a small change that shows the problem.
