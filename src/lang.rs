@@ -16,6 +16,8 @@ pub enum Lang {
     Go,
     /// CSS, SCSS and Less: only class rules are read, for CSS-module links.
     Css,
+    /// Only its keys are read, so a change can name the part of the config it is in.
+    Yaml,
 }
 
 impl Lang {
@@ -30,6 +32,8 @@ impl Lang {
             "py" => Lang::Python,
             "go" => Lang::Go,
             "css" | "scss" | "sass" | "less" => Lang::Css,
+            // A lockfile's keys are package versions, not anything a reviewer reads.
+            "yaml" | "yml" if file != "pnpm-lock.yaml" => Lang::Yaml,
             _ => return None,
         })
     }
@@ -42,6 +46,7 @@ impl Lang {
             Lang::Rust => 1,
             Lang::Python => 2,
             Lang::Go => 3,
+            Lang::Yaml => 4,
         }
     }
 
@@ -53,6 +58,7 @@ impl Lang {
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
             Lang::Go => tree_sitter_go::LANGUAGE.into(),
+            Lang::Yaml => tree_sitter_yaml::LANGUAGE.into(),
             Lang::Css => unreachable!("stylesheets are not parsed with tree-sitter"),
         }
     }
@@ -76,6 +82,8 @@ pub enum Kind {
     Impl,
     /// A CSS rule for one class.
     Style,
+    /// A YAML key in a document's top two levels.
+    Key,
 }
 
 impl Kind {
@@ -444,7 +452,7 @@ fn classify<'a>(
             }
             _ => None,
         },
-        Lang::Css => None,
+        Lang::Css | Lang::Yaml => None,
     }
 }
 
@@ -926,6 +934,9 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
     if lang == Lang::Css {
         return Some(parse_css(path, src));
     }
+    if lang == Lang::Yaml {
+        return parse_yaml(path, src);
+    }
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
     let tree = parser.parse(src, None)?;
@@ -1131,6 +1142,131 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
         file_routes(&mut file, root, src);
     }
     Some(file)
+}
+
+/// Value of a YAML node with its tags and anchors stepped over.
+fn yaml_value(mut n: Node) -> Node {
+    while matches!(n.kind(), "block_node" | "flow_node") {
+        match n.named_child(n.named_child_count().saturating_sub(1) as u32) {
+            Some(c) => n = c,
+            None => break,
+        }
+    }
+    n
+}
+
+fn yaml_scalar(n: Node, src: &[u8]) -> String {
+    text(n, src).trim().trim_matches(|c| c == '"' || c == '\'').to_string()
+}
+
+/// Named entries of a mapping or sequence: (name, whole entry, name token, value).
+/// A list item is named by its `name` or `id` key, or else its place as `[0]`.
+fn yaml_entries<'a>(n: Node<'a>, src: &[u8]) -> Vec<(String, Node<'a>, Option<Node<'a>>, Option<Node<'a>>)> {
+    let n = yaml_value(n);
+    let mut c = n.walk();
+    match n.kind() {
+        "block_mapping" | "flow_mapping" => n
+            .named_children(&mut c)
+            .filter_map(|p| {
+                let key = field(p, "key")?;
+                Some((yaml_scalar(yaml_value(key), src), p, Some(key), field(p, "value")))
+            })
+            .collect(),
+        "block_sequence" | "flow_sequence" => n
+            .named_children(&mut c)
+            .filter(|i| i.kind() != "comment")
+            .enumerate()
+            .map(|(i, item)| {
+                let value = if item.kind() == "block_sequence_item" { item.named_child(0) } else { Some(item) };
+                let named = value.and_then(|v| {
+                    yaml_entries(v, src).into_iter().find(|e| e.0 == "name" || e.0 == "id").and_then(|e| e.3)
+                });
+                (named.map_or(format!("[{i}]"), |v| yaml_scalar(yaml_value(v), src)), item, None, value)
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// YAML keeps the keys of each document's top two levels, such as `jobs.test` or `services.api`.
+/// A file with several documents names each by its `kind` and `metadata.name`, as Kubernetes does.
+fn parse_yaml(path: &str, src: &[u8]) -> Option<ParsedFile> {
+    let mut parser = Parser::new();
+    parser.set_language(&Lang::Yaml.grammar()).ok()?;
+    let tree = parser.parse(src, None)?;
+    let root = tree.root_node();
+    let mut defs = vec![Def {
+        name: basename(path).to_string(),
+        container: None,
+        kind: Kind::Module,
+        start_byte: 0,
+        end_byte: src.len(),
+        start_line: 1,
+        end_line: root.end_position().row + 1,
+        name_pos: None,
+        test: false,
+        signature: None,
+    }];
+    let mut key = |name: String, container: Option<String>, n: Node, at: Option<Node>| {
+        // A block ends after its last newline, at column 0 of the next line.
+        let (start, end) = (n.start_position(), n.end_position());
+        let end_line = if end.column == 0 && end.row > start.row { end.row } else { end.row + 1 };
+        defs.push(Def {
+            name,
+            container,
+            kind: Kind::Key,
+            start_byte: n.start_byte(),
+            end_byte: n.end_byte(),
+            start_line: start.row + 1,
+            end_line,
+            name_pos: at.map(|k| position(k, src)),
+            test: false,
+            signature: None,
+        });
+    };
+    let mut c = root.walk();
+    let docs: Vec<Node> = root.named_children(&mut c).filter(|d| d.kind() == "document").collect();
+    for (i, doc) in docs.iter().enumerate() {
+        let Some(body) = doc.named_children(&mut doc.walk()).find(|n| n.kind() != "comment") else { continue };
+        let top = yaml_entries(body, src);
+        let label = (docs.len() > 1).then(|| {
+            fn get<'a>(es: &[(String, Node<'a>, Option<Node<'a>>, Option<Node<'a>>)], k: &str) -> Option<Node<'a>> {
+                es.iter().find(|e| e.0 == k).and_then(|e| e.3)
+            }
+            let kind = get(&top, "kind").map(|v| yaml_scalar(yaml_value(v), src));
+            let name = get(&top, "metadata").and_then(|m| get(&yaml_entries(m, src), "name").map(|v| yaml_scalar(yaml_value(v), src)));
+            match (kind, name) {
+                (Some(k), Some(n)) => format!("{k}/{n}"),
+                (Some(k), None) => k,
+                _ => format!("document {}", i + 1),
+            }
+        });
+        for (name, n, at, value) in top {
+            let inner = value.map(|v| yaml_entries(v, src)).unwrap_or_default();
+            let path = label.as_ref().map_or(name.clone(), |l| format!("{l}.{name}"));
+            key(name, label.clone(), n, at);
+            for (sub, n, at, _) in inner {
+                key(sub, Some(path.clone()), n, at);
+            }
+        }
+    }
+    Some(ParsedFile {
+        path: path.to_string(),
+        lang: Lang::Yaml,
+        defs,
+        refs: Vec::new(),
+        idents: HashSet::new(),
+        imports: String::new(),
+        top_spans: Vec::new(),
+        routes: Vec::new(),
+        http_calls: Vec::new(),
+        css_imports: Vec::new(),
+        css_refs: Vec::new(),
+        listeners: Vec::new(),
+        emits: Vec::new(),
+        entities: Vec::new(),
+        sql_tables: Vec::new(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2032,5 +2168,22 @@ fn app() -> Router {
         let go = b"package p\ntype S struct{}\nfunc (s *S) Run() { helper() }\nfunc helper() {}\n";
         let f = parse("a.go", Lang::Go, go).unwrap();
         assert_eq!(names(&f), vec!["S", "S.Run", "helper"]);
+    }
+
+    #[test]
+    fn yaml_keys() {
+        let keys = |path: &str, src: &str| -> Vec<String> {
+            let f = parse(path, Lang::Yaml, src.as_bytes()).unwrap();
+            f.defs[1..].iter().map(|d| format!("{}.{} {}-{}", d.container.as_deref().unwrap_or(""), d.name, d.start_line, d.end_line)).collect()
+        };
+        let compose = "x-base: &base\n  restart: always\nservices:\n  api:\n    <<: *base\n    image: a\n  \"db\": !reset\n    image: b\n";
+        assert_eq!(keys("compose.yaml", compose), [".x-base 1-2", "x-base.restart 2-2", ".services 3-8", "services.api 4-6", "services.db 7-8"]);
+        let k8s = "kind: Deployment\nmetadata:\n  name: api\n---\nkind: Service\nspec: {}\n---\n- name: play\n  hosts: all\n- other\n";
+        assert_eq!(
+            keys("k.yaml", k8s),
+            ["Deployment/api.kind 1-1", "Deployment/api.metadata 2-3", "Deployment/api.metadata.name 3-3", "Service.kind 5-5", "Service.spec 6-6", "document 3.play 8-9", "document 3.play.name 8-8", "document 3.play.hosts 9-9", "document 3.[1] 10-10"]
+        );
+        assert_eq!(Lang::from_path("pnpm-lock.yaml"), None);
+        assert_eq!(Lang::from_path(".github/workflows/ci.yml"), Some(Lang::Yaml));
     }
 }

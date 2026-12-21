@@ -1,0 +1,11 @@
+links: names
+
+isolated:
+  on.pull_request [key new] +1 -0
+  jobs.lint [key changed] +1 -0
+  services.api [key changed] +1 -1
+  volumes.data [key new] +1 -0
+  Deployment/api.spec.replicas [key changed] +1 -1
+
+removed:
+  services.cache [key] no mentions, 2 lines of code

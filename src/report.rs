@@ -597,6 +597,7 @@ fn kind(k: Kind) -> &'static str {
         Kind::Namespace => "namespace",
         Kind::Impl => "impl block",
         Kind::Style => "style rule",
+        Kind::Key => "key",
     }
 }
 

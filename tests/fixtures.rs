@@ -236,3 +236,8 @@ fn http_go() {
 fn http_openapi() {
     check("http-openapi");
 }
+
+#[test]
+fn yaml_config() {
+    check("yaml-config");
+}

@@ -182,6 +182,7 @@ Routes come from three places:
 | Python | `.py` | Functions, methods, classes, module-level assignments |
 | Go | `.go` | Functions, methods, types, interfaces, top-level constants and variables |
 | CSS, SCSS, Sass, Less | `.css` `.scss` `.sass` `.less` | Class rules only |
+| YAML | `.yaml` `.yml` (not `pnpm-lock.yaml`) | Keys in the top two levels, such as `jobs.test` or `services.api`. A file with several documents names each by its `kind` and `metadata.name`. YAML keys never link into flows. |
 
 Files in other languages are listed under "Other files" with their line counts.
 

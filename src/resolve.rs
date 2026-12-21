@@ -476,7 +476,8 @@ impl Workspace {
         let mut pending = Vec::new();
         for p in paths {
             let Some(lang) = Lang::from_path(&p) else { continue };
-            if self.by_path.contains_key(&p) {
+            // Nothing refers to a YAML key by name, so other YAML files are never needed.
+            if lang == Lang::Yaml || self.by_path.contains_key(&p) {
                 continue;
             }
             let foreign = !families.is_empty() && !families.contains(&lang.family());
@@ -530,7 +531,7 @@ impl Workspace {
                 continue;
             }
             for (di, d) in file.defs.iter().enumerate().skip(1) {
-                if !matches!(d.kind, Kind::Impl | Kind::Style) {
+                if !matches!(d.kind, Kind::Impl | Kind::Style | Kind::Key) {
                     names.entry(d.name.clone()).or_default().push((fi as u32, di as u32));
                 }
             }

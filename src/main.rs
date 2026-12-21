@@ -220,7 +220,7 @@ fn main() -> Result<()> {
                 });
                 // A class whose own changed lines are only its opening and closing ones is a wrapper too.
                 let shell = matches!(wd.kind, lang::Kind::Class | lang::Kind::Trait) && touched[&w].added + touched[&w].removed <= 2;
-                has_member && (matches!(wd.kind, lang::Kind::Impl | lang::Kind::Namespace) || shell)
+                has_member && (matches!(wd.kind, lang::Kind::Impl | lang::Kind::Namespace | lang::Kind::Key) || shell)
             })
             .collect();
         for w in wrappers {
@@ -512,7 +512,7 @@ fn find_deleted(
                 .collect();
             targets.sort_by_key(|p| (p.rsplit_once('/').map_or("", |(d, _)| d) != dir, p.clone()));
             let moved_to = targets.into_iter().next();
-            let (mentions, total) = if moved_to.is_some() || resolve::is_test_path(old_path) || def.kind == lang::Kind::Style {
+            let (mentions, total) = if moved_to.is_some() || resolve::is_test_path(old_path) || matches!(def.kind, lang::Kind::Style | lang::Kind::Key) {
                 (Vec::new(), 0)
             } else {
                 ws.mentions_of(&def.name, def.container.as_deref(), def.kind, language.family(), 5)

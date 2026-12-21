@@ -1,0 +1,8 @@
+services:
+  api:
+    image: shop/api:1.5
+    ports: ["8080:8080"]
+  worker:
+    image: shop/worker:1.4
+volumes:
+  data: {}

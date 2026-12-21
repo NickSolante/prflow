@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub are its section here. Add a section for the new version before tagging it; the release fails without one.
 
+## Unreleased
+
+- **YAML files are read.** A change to a GitHub workflow, docker-compose file, Kubernetes manifest or other YAML config now names the key it is in, such as `jobs.test`, `services.api` or `Deployment/api.spec`. Before, it only showed line counts under Other files. A key that was removed is listed under Removed symbols with its old lines. Lockfiles (`pnpm-lock.yaml`) still go under Other files.
+
 ## 0.13.1
 
 In the report:
