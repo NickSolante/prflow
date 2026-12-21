@@ -241,3 +241,8 @@ fn http_openapi() {
 fn yaml_config() {
     check("yaml-config");
 }
+
+#[test]
+fn terraform() {
+    check("terraform");
+}

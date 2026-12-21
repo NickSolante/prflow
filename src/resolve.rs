@@ -713,7 +713,7 @@ impl Workspace {
                         _ => false,
                     }
                 } else {
-                    d.kind.is_type_like() || matches!(d.kind, Kind::Const | Kind::Function)
+                    d.kind.is_type_like() || matches!(d.kind, Kind::Const | Kind::Function | Kind::Block)
                 };
                 if !kind_ok {
                     return false;
@@ -730,6 +730,12 @@ impl Workspace {
                 }
             })
             .collect();
+        // A Terraform name is local to its folder, the module it is in.
+        if file.lang == Lang::Terraform {
+            let dir = |p: &str| p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+            let here = dir(&file.path);
+            out.retain(|&id| dir(self.path(id)) == here);
+        }
         if r.self_recv {
             if let Some(oc) = &owner.container {
                 let same: Vec<DefId> = out

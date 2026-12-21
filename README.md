@@ -183,6 +183,7 @@ Routes come from three places:
 | Go | `.go` | Functions, methods, types, interfaces, top-level constants and variables |
 | CSS, SCSS, Sass, Less | `.css` `.scss` `.sass` `.less` | Class rules only |
 | YAML | `.yaml` `.yml` (not `pnpm-lock.yaml`) | Keys in the top two levels, such as `jobs.test` or `services.api`. A file with several documents names each by its `kind` and `metadata.name`. YAML keys never link into flows. |
+| Terraform | `.tf` `.tfvars` | Top-level blocks, named as Terraform refers to them (`aws_s3_bucket.logs`, `data.aws_ami.ubuntu`, `var.region`, `module.vpc`, `local.name`). References between blocks link them into flows, within the same folder only. |
 
 Files in other languages are listed under "Other files" with their line counts.
 

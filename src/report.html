@@ -299,7 +299,7 @@ ol.order>li.nomatch{padding-left:.8rem}ol.order>li.nomatch::before,ol.order>li.n
 <script id="data" type="application/json">/*PRFLOW_DATA*/</script>
 <script type="module">
 const R = JSON.parse(document.getElementById('data').textContent);
-const KIND = {module:'top-level code',function:'function',method:'method',class:'class',struct:'struct',interface:'interface',trait:'trait',type:'type',enum:'enum',const:'const',namespace:'namespace',impl:'impl block',style:'style rule'};
+const KIND = {module:'top-level code',function:'function',method:'method',class:'class',struct:'struct',interface:'interface',trait:'trait',type:'type',enum:'enum',const:'const',namespace:'namespace',impl:'impl block',style:'style rule',key:'YAML key',block:'Terraform block'};
 const main = document.getElementById('main'), panel = document.getElementById('code');
 // Append to the page, leaving out anything that is not there (the DOM would print "null").
 const add = (...kids) => main.append(...kids.flat(Infinity).filter(k => k != null && k !== false));

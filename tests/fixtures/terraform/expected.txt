@@ -1,0 +1,17 @@
+links: names
+
+flow 1: local.name
+  1. local.name [block changed] +1 -1 outside: aws_s3_bucket.logs
+  2. var.env [block new] +3 -0
+  local.name uses var.env at 10
+
+flow 2: aws_vpc.main
+  1. aws_vpc.main [block changed] +1 -1
+  2. var.region [block changed] +3 -1
+  aws_vpc.main uses var.region at 7
+
+isolated:
+  data.aws_iam_policy_document.logs [block changed] +1 -1 outside: aws_s3_bucket_policy.logs
+
+removed:
+  output.bucket [block] no mentions, 3 lines of code

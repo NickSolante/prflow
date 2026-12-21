@@ -18,6 +18,8 @@ pub enum Lang {
     Css,
     /// Only its keys are read, so a change can name the part of the config it is in.
     Yaml,
+    /// Terraform's top-level blocks, and the references between them.
+    Terraform,
 }
 
 impl Lang {
@@ -34,6 +36,7 @@ impl Lang {
             "css" | "scss" | "sass" | "less" => Lang::Css,
             // A lockfile's keys are package versions, not anything a reviewer reads.
             "yaml" | "yml" if file != "pnpm-lock.yaml" => Lang::Yaml,
+            "tf" | "tfvars" => Lang::Terraform,
             _ => return None,
         })
     }
@@ -47,6 +50,7 @@ impl Lang {
             Lang::Python => 2,
             Lang::Go => 3,
             Lang::Yaml => 4,
+            Lang::Terraform => 5,
         }
     }
 
@@ -59,6 +63,7 @@ impl Lang {
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
             Lang::Go => tree_sitter_go::LANGUAGE.into(),
             Lang::Yaml => tree_sitter_yaml::LANGUAGE.into(),
+            Lang::Terraform => tree_sitter_hcl::LANGUAGE.into(),
             Lang::Css => unreachable!("stylesheets are not parsed with tree-sitter"),
         }
     }
@@ -84,6 +89,8 @@ pub enum Kind {
     Style,
     /// A YAML key in a document's top two levels.
     Key,
+    /// A Terraform block, named as Terraform refers to it.
+    Block,
 }
 
 impl Kind {
@@ -452,7 +459,7 @@ fn classify<'a>(
             }
             _ => None,
         },
-        Lang::Css | Lang::Yaml => None,
+        Lang::Css | Lang::Yaml | Lang::Terraform => None,
     }
 }
 
@@ -937,6 +944,9 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
     if lang == Lang::Yaml {
         return parse_yaml(path, src);
     }
+    if lang == Lang::Terraform {
+        return parse_terraform(path, src);
+    }
     let mut parser = Parser::new();
     parser.set_language(&lang.grammar()).ok()?;
     let tree = parser.parse(src, None)?;
@@ -1186,6 +1196,138 @@ fn yaml_entries<'a>(n: Node<'a>, src: &[u8]) -> Vec<(String, Node<'a>, Option<No
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// Terraform: each top-level block is named as Terraform refers to it (`aws_s3_bucket.logs`,
+/// `data.aws_ami.ubuntu`, `var.region`, `module.vpc`, `local.name`), and every reference inside
+/// one, such as `var.region` or `aws_s3_bucket.logs.arn`, is kept for linking. A `.tfvars` file's
+/// settings are named as they are written.
+fn parse_terraform(path: &str, src: &[u8]) -> Option<ParsedFile> {
+    let mut parser = Parser::new();
+    parser.set_language(&Lang::Terraform.grammar()).ok()?;
+    let tree = parser.parse(src, None)?;
+    let root = tree.root_node();
+    let mut file = ParsedFile {
+        path: path.to_string(),
+        lang: Lang::Terraform,
+        defs: vec![Def {
+            name: basename(path).to_string(),
+            container: None,
+            kind: Kind::Module,
+            start_byte: 0,
+            end_byte: src.len(),
+            start_line: 1,
+            end_line: root.end_position().row + 1,
+            name_pos: None,
+            test: false,
+            signature: None,
+        }],
+        refs: Vec::new(),
+        idents: HashSet::new(),
+        imports: String::new(),
+        top_spans: Vec::new(),
+        routes: Vec::new(),
+        http_calls: Vec::new(),
+        css_imports: Vec::new(),
+        css_refs: Vec::new(),
+        listeners: Vec::new(),
+        emits: Vec::new(),
+        entities: Vec::new(),
+        sql_tables: Vec::new(),
+    };
+    let add = |file: &mut ParsedFile, name: String, n: Node, at: Node| {
+        let def = file.defs.len();
+        file.defs.push(Def {
+            name,
+            container: None,
+            kind: Kind::Block,
+            start_byte: n.start_byte(),
+            end_byte: n.end_byte(),
+            start_line: n.start_position().row + 1,
+            end_line: n.end_position().row + 1,
+            name_pos: Some(position(at, src)),
+            test: false,
+            signature: None,
+        });
+        // `var.x`, `local.x`, `module.x` and `type.name` take two parts, `data.type.name` three.
+        let mut stack = vec![n];
+        while let Some(e) = stack.pop() {
+            let mut c = e.walk();
+            stack.extend(e.named_children(&mut c));
+            if e.kind() != "variable_expr" {
+                continue;
+            }
+            let mut parts = vec![text(e, src)];
+            let mut next = e.next_named_sibling();
+            while let Some(g) = next.filter(|g| g.kind() == "get_attr") {
+                parts.extend(g.named_child(0).map(|i| text(i, src)));
+                next = g.next_named_sibling();
+            }
+            let want = if parts[0] == "data" { 3 } else { 2 };
+            if parts.len() < want {
+                continue;
+            }
+            let name = parts[..want].join(".");
+            let (row, cols) = position(e, src);
+            file.idents.insert(name.clone());
+            file.refs.push(Ref {
+                name,
+                def,
+                byte: e.start_byte(),
+                row,
+                cols,
+                call: false,
+                member: false,
+                scoped: false,
+                self_recv: false,
+                recv_ident: false,
+                ctx: Vec::new(),
+            });
+        }
+    };
+    let Some(body) = root.named_child(0).filter(|b| b.kind() == "body") else { return Some(file) };
+    let mut c = body.walk();
+    for item in body.named_children(&mut c) {
+        let Some(id) = item.named_child(0).filter(|i| i.kind() == "identifier") else { continue };
+        let kind = text(id, src);
+        if item.kind() == "attribute" {
+            add(&mut file, kind.to_string(), item, id);
+            continue;
+        }
+        if item.kind() != "block" {
+            continue;
+        }
+        let mut lc = item.walk();
+        let labels: Vec<&str> = item
+            .named_children(&mut lc)
+            .skip(1)
+            .take_while(|l| matches!(l.kind(), "string_lit" | "identifier"))
+            .map(|l| text(l, src).trim_matches('"'))
+            .collect();
+        if kind == "locals" {
+            let mut bc = item.walk();
+            let attrs: Vec<Node> = item
+                .named_children(&mut bc)
+                .filter(|b| b.kind() == "body")
+                .flat_map(|b| (0..b.named_child_count()).filter_map(move |i| b.named_child(i as u32)))
+                .filter(|a| a.kind() == "attribute")
+                .collect();
+            for a in attrs {
+                if let Some(at) = a.named_child(0) {
+                    add(&mut file, format!("local.{}", text(at, src)), a, at);
+                }
+            }
+            continue;
+        }
+        let prefix = match kind {
+            "resource" => None,
+            "variable" => Some("var"),
+            k => Some(k),
+        };
+        let name = prefix.into_iter().chain(labels.iter().copied()).collect::<Vec<_>>().join(".");
+        add(&mut file, name, item, id);
+    }
+    Some(file)
 }
 
 /// YAML keeps the keys of each document's top two levels, such as `jobs.test` or `services.api`.
@@ -2185,5 +2327,16 @@ fn app() -> Router {
         );
         assert_eq!(Lang::from_path("pnpm-lock.yaml"), None);
         assert_eq!(Lang::from_path(".github/workflows/ci.yml"), Some(Lang::Yaml));
+    }
+
+    #[test]
+    fn terraform_blocks() {
+        let tf = "terraform {\n  required_version = \">= 1.5\"\n}\nprovider \"aws\" {\n  region = var.region\n}\ndata \"aws_ami\" \"ubuntu\" {}\nmodule \"vpc\" {\n  name = data.aws_ami.ubuntu.id\n  n = count.index\n}\n";
+        let f = parse("main.tf", Lang::Terraform, tf.as_bytes()).unwrap();
+        assert_eq!(names(&f), ["terraform", "provider.aws", "data.aws_ami.ubuntu", "module.vpc"]);
+        let refs: Vec<_> = f.refs.iter().map(|r| (f.defs[r.def].name.as_str(), r.name.as_str())).collect();
+        assert_eq!(refs, [("provider.aws", "var.region"), ("module.vpc", "count.index"), ("module.vpc", "data.aws_ami.ubuntu")]);
+        let vars = parse("prod.tfvars", Lang::Terraform, b"region = \"ap-southeast-2\"\n").unwrap();
+        assert_eq!(names(&vars), ["region"]);
     }
 }
