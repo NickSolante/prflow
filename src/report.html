@@ -138,6 +138,11 @@ details.outside>.rel{padding-top:0;border-bottom:0}
 .ln.add{background:var(--add);border-left-color:var(--addbar)}
 .ln.del{background:var(--del);border-left-color:var(--delbar)}.ln.del .n{color:var(--delbar)}
 .ln.focus{outline:2px solid var(--accent);outline-offset:-2px}
+.ln .t .w{border-radius:3px;background:color-mix(in srgb,var(--addbar) 32%,transparent)}
+.ln.del .t .w{background:color-mix(in srgb,var(--delbar) 32%,transparent)}
+.ln.moved{border-left-style:dashed}
+.ln .mv{flex:none;margin:0 1rem 0 .5rem;font:.76rem/2 var(--ui);color:var(--muted)}
+.row .where .gonecall{color:var(--delbar)}
 .ln.hid{display:none}
 .ln.flash{box-shadow:inset 0 0 0 2px var(--accent)}
 .fold{display:flex;align-items:center;gap:.35rem;padding:.1rem .75rem .1rem 4.1rem;background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line);font:.78rem/1.7 var(--ui);color:var(--muted);white-space:normal}
@@ -188,7 +193,7 @@ details.cbox[open]>summary{margin-bottom:.6rem}
 ul.pending>li.editing{display:block}
 .review summary .wide{float:right;font-weight:400;font-size:.82rem;color:var(--accent)}.review summary .wide:hover{text-decoration:underline}
 .review .cmt{margin:0 0 .8rem;max-width:60rem}.review .cmt p{margin:.2rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
-/* Markdown as GitHub rendered it */
+/* Markdown as the host rendered it */
 .md{margin:.35rem 0 0;line-height:1.6;overflow-wrap:anywhere;color:var(--fg)}
 .md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
 .cmt .md p,.md p{white-space:normal;margin:.5rem 0}
@@ -299,7 +304,7 @@ ol.order>li.nomatch{padding-left:.8rem}ol.order>li.nomatch::before,ol.order>li.n
 <script id="data" type="application/json">/*PRFLOW_DATA*/</script>
 <script type="module">
 const R = JSON.parse(document.getElementById('data').textContent);
-const KIND = {module:'top-level code',function:'function',method:'method',class:'class',struct:'struct',interface:'interface',trait:'trait',type:'type',enum:'enum',const:'const',namespace:'namespace',impl:'impl block',style:'style rule',key:'YAML key',block:'Terraform block'};
+const KIND = {module:'top-level code',function:'function',method:'method',class:'class',struct:'struct',interface:'interface',trait:'trait',type:'type',enum:'enum',const:'const',namespace:'namespace',impl:'impl block',style:'style rule',key:'YAML key',property:'property',block:'Terraform block'};
 const main = document.getElementById('main'), panel = document.getElementById('code');
 // Append to the page, leaving out anything that is not there (the DOM would print "null").
 const add = (...kids) => main.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
@@ -397,6 +402,72 @@ function tint(text) {
   if (last < text.length) out.push(text.slice(last));
   return out.length ? out : ' ';
 }
+// ---- Which words changed, between a removed line and the line that replaced it. Returns the
+// character ranges to mark on each side, or null when the lines share too little to compare.
+const MAX_WORD_LINE = 600, MAX_WORD_TOKENS = 200, MAX_WORD_BLOCK = 200;
+function wordDiff(before, after) {
+  if (before.length > MAX_WORD_LINE || after.length > MAX_WORD_LINE) return null;
+  const a = before.match(/\w+|\s+|[^\w\s]/g) || [], b = after.match(/\w+|\s+|[^\w\s]/g) || [];
+  if (a.length > MAX_WORD_TOKENS || b.length > MAX_WORD_TOKENS) return null;
+  // Longest common subsequence of tokens, filled from the end.
+  const len = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--) len[i][j] = a[i] === b[j] ? len[i + 1][j + 1] + 1 : Math.max(len[i + 1][j], len[i][j + 1]);
+  const old = [], now = [];
+  const mark = (ranges, at, t) => {
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] === at) last[1] = at + t.length; else ranges.push([at, at + t.length]);
+  };
+  let i = 0, j = 0, x = 0, y = 0, shared = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      if (a[i].trim()) shared += a[i].length;
+      x += a[i++].length; y += b[j++].length;
+    } else if (j >= b.length || (i < a.length && len[i + 1][j] >= len[i][j + 1])) {
+      mark(old, x, a[i]); x += a[i++].length;
+    } else {
+      mark(now, y, b[j]); y += b[j++].length;
+    }
+  }
+  const size = s => s.replace(/\s/g, '').length;
+  const score = 2 * shared / (size(before) + size(after) || 1);
+  return score < 0.4 ? null : { old, now, score };
+}
+// Pair each removed line with the added line most like it, keeping their order.
+function pairLines(gone, came) {
+  const pairs = [];
+  if (gone.length > MAX_WORD_BLOCK || came.length > MAX_WORD_BLOCK) return pairs;
+  let next = 0;
+  gone.forEach((line, i) => {
+    let best = null;
+    for (let j = next; j < Math.min(came.length, next + 8); j++) {
+      const d = wordDiff(line, came[j]);
+      if (d && (!best || d.score > best.d.score)) best = { i, j, d };
+    }
+    if (best) { pairs.push(best); next = best.j + 1; }
+  });
+  return pairs;
+}
+// The syntax colouring of a line with the given character ranges wrapped, splitting its pieces where needed.
+function marked(text, ranges) {
+  const parts = tint(text);
+  if (!ranges || !ranges.length) return parts;
+  const out = [];
+  let at = 0;
+  for (const part of parts) {
+    const s = typeof part === 'string' ? part : part.textContent;
+    const cls = typeof part === 'string' ? null : part.className;
+    const cuts = [...new Set([0, s.length, ...ranges.flat().map(p => p - at).filter(p => p > 0 && p < s.length)])].sort((a, b) => a - b);
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const piece = s.slice(cuts[k], cuts[k + 1]);
+      const inside = ranges.some(([from, to]) => from <= at + cuts[k] && at + cuts[k] < to);
+      const node = cls ? h('span', { class: cls }, piece) : piece;
+      out.push(inside ? h('span', { class: 'w' }, node) : node);
+    }
+    at += s.length;
+  }
+  return out;
+}
 function editorUrl(file, line) {
   if (vsc) return '#';
   if (!R.editor) return null;
@@ -409,6 +480,10 @@ function lookup(key) {
   const flow = R.flows[+group.slice(1)];
   return { sym: flow.symbols[i], flow, idx: +i, fi: +group.slice(1) };
 }
+
+const HOST = window.__prflowHost || {};
+// The code host's name, and the words for a link to it.
+const SITE = HOST.hostName || 'GitHub', OPEN_ON = `Open on ${SITE}`;
 
 // ---- Commenting on a line, written right under it. The host posts it and reports back.
 const waiting = {};
@@ -424,11 +499,17 @@ window.addEventListener('message', e => {
   const m = e.data || {};
   if (m.id && waiting[m.id]) { waiting[m.id](m); delete waiting[m.id]; return; }
   if (m.type === 'viewedState' && Array.isArray(m.viewed)) applyViewed(m.viewed);
+  // Comments added or removed in VS Code's own diff editor.
+  if (m.type === 'pendingState' && Array.isArray(m.value)) {
+    pending = m.value;
+    refreshReview();
+    if (shown) lineNotes(shown, panel.querySelector('.src-in'));
+  }
   if (m.type === 'linksReady' && !document.querySelector('.banner.links')) {
     main.prepend(h('div', { class: 'banner links' }, 'Exact links from the editor are ready. Showing them reloads the report, so post or copy a comment you are writing first.', h('button', { 'data-post': 'upgrade', 'data-lock': '' }, 'Show them')));
   }
   if (m.type === 'prUpdated' && !document.querySelector('.banner')) {
-    main.prepend(h('div', { class: 'banner' }, m.text || 'This pull request has changed on GitHub.', h('button', { 'data-post': 'reload', 'data-lock': '' }, 'Reload')));
+    main.prepend(h('div', { class: 'banner' }, m.text || `This pull request has changed on ${SITE}.`, h('button', { 'data-post': 'reload', 'data-lock': '' }, 'Reload')));
   }
   if (m.type === 'reveal') {
     const key = findSymbol(m.file, m.line);
@@ -489,7 +570,7 @@ function openComment(file, line, extend) {
       if (shown) lineNotes(shown, panel.querySelector('.src-in'));
     });
     suggest.addEventListener('click', () => {
-      // GitHub shows this block as a diff against the covered lines, with a button to apply it.
+      // The host shows this block as a diff against the covered lines, with a button to apply it.
       const code = shown && shown.code ? shown.code.lines.slice(d.start - shown.code.start, d.end - shown.code.start + 1).join('\n') : '';
       area.value += (area.value && !area.value.endsWith('\n') ? '\n' : '') + '```suggestion\n' + code + '\n```\n';
       area.focus();
@@ -505,11 +586,11 @@ function openComment(file, line, extend) {
           d.marked.forEach(r => r.classList.remove('picked'));
           if (draft === d) draft = null;
           box.className = 'cbox done';
-          box.replaceChildren(h('p', {}, body), 'Posted on the pull request. ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+          box.replaceChildren(h('p', {}, body), 'Posted on the pull request. ', result.url ? h('a', { href: result.url }, OPEN_ON) : '');
         } else {
           queue.disabled = suggest.disabled = post.disabled = cancel.disabled = area.disabled = false;
           status.className = 'err';
-          status.replaceChildren(result.error || 'Could not post the comment.', ' ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+          status.replaceChildren(result.error || 'Could not post the comment.', ' ', result.url ? h('a', { href: result.url }, OPEN_ON) : '');
         }
       });
     };
@@ -535,7 +616,6 @@ function openComment(file, line, extend) {
 
 // ---- Review progress: which symbols you have ticked off. A tick is dropped when the
 // symbol's code changes, so new commits bring it back for another look.
-const HOST = window.__prflowHost || {};
 const STORE = `prflow:${R.root}:${R.base}`;
 
 // ---- Your review of the pull request: comments waiting to be posted together, and the
@@ -603,11 +683,11 @@ async function submitReview(event, buttons) {
     reviewSummary.value = '';
     refreshReview();
     reviewStatus.className = 'ok';
-    reviewStatus.replaceChildren('Review submitted. ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+    reviewStatus.replaceChildren('Review submitted. ', result.url ? h('a', { href: result.url }, OPEN_ON) : '');
     if (shown) lineNotes(shown, panel.querySelector('.src-in'));
   } else {
     reviewStatus.className = 'err';
-    reviewStatus.replaceChildren(result.error || 'Could not submit the review.', ' ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+    reviewStatus.replaceChildren(result.error || 'Could not submit the review.', ' ', result.url ? h('a', { href: result.url }, OPEN_ON) : '');
   }
 }
 function reviewPanel() {
@@ -618,7 +698,7 @@ function reviewPanel() {
   return reviewBox;
 }
 // The pull request's description and the comments that are not tied to a line.
-// ---- Markdown as GitHub rendered it (bodyHTML). GitHub already sanitises it; this page can post reviews,
+// ---- Markdown as the host rendered it. The host already sanitises it; this page can post reviews,
 // so it is filtered again here to an allow-list of tags and attributes before it is shown.
 const MD_TAGS = new Set(['a', 'abbr', 'b', 'blockquote', 'br', 'code', 'dd', 'del', 'details', 'div', 'dl', 'dt', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'hr', 'i', 'img', 'input', 'ins', 'kbd', 'li', 'ol', 'p', 'pre', 's', 'span', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul']);
@@ -655,7 +735,7 @@ function markdown(html) {
   out.append(...root.childNodes);
   return out;
 }
-// A comment's body: GitHub's rendering when there is one, else the text as written.
+// A comment's body: the host's rendering when there is one, else the text as written.
 const commentBody = c => (c.html ? markdown(c.html) : c.body ? h('p', {}, c.body) : null);
 
 function discussionPanel() {
@@ -663,7 +743,7 @@ function discussionPanel() {
   if (!d && !items.length) return null;
   const VERDICT = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes', COMMENTED: 'reviewed', DISMISSED: 'review dismissed' };
   const entry = c => h('div', { class: 'cmt' }, h('span', { class: 'who' }, c.author), c.state ? [' ', h('span', {}, VERDICT[c.state] || '')] : null, ' ', h('span', { class: 'note' }, when(c.at)),
-    c.url ? [' ', h('a', { class: 'note', href: c.url }, 'Open on GitHub')] : null, commentBody(c));
+    c.url ? [' ', h('a', { class: 'note', href: c.url }, OPEN_ON)] : null, commentBody(c));
   const list = h('div', {}, items.map(entry));
   const count = h('span', {}, plural(items.length, 'comment'));
   const area = h('textarea', { placeholder: 'Comment on the pull request as a whole', 'aria-label': 'Comment on the pull request' });
@@ -755,7 +835,7 @@ function lineNotes(sym, inner) {
         state.textContent = result.error || 'Could not change the conversation.';
       }
     });
-    acts.append(t.outdated ? h('span', {}, 'On an earlier version of this code') : '', t.replyTo ? reply : '', flip || '', t.url ? h('a', { href: t.url }, 'Open on GitHub') : '', state);
+    acts.append(t.outdated ? h('span', {}, 'On an earlier version of this code') : '', t.replyTo ? reply : '', flip || '', t.url ? h('a', { href: t.url }, OPEN_ON) : '', state);
     // A resolved conversation stays folded until asked for.
     row.after(t.resolved
       ? h('details', { class: 'cbox thread' }, h('summary', {}, `Resolved conversation, ${plural(t.comments.length, 'comment')}`), list, acts)
@@ -805,7 +885,7 @@ try {
 const isReviewed = s => reviewed[symId(s)] === symHash(s);
 // Ticked earlier, but its code is different now.
 const isStale = s => reviewed[symId(s)] != null && !isReviewed(s);
-const filter = { text: '', hideDone: false, hideContext: false };
+const filter = { text: '', hideDone: false, hideContext: false, hideFormatting: false };
 const reviewable = s => s.status !== 'unchanged';
 function saveReviewed() {
   if (vsc) vsc.postMessage({ type: 'reviewed', value: reviewed });
@@ -821,7 +901,7 @@ const fileDone = file => { const syms = everySym().filter(s => s.file === file &
 function refreshViewed(error) {
   if (!syncViewed) return;
   viewedNote.className = error ? 'err' : 'note';
-  viewedNote.textContent = error || `Ticks sync with Viewed on GitHub: ${viewed.size} of ${plural(HOST.viewedTotal || viewed.size, 'file')} viewed.`;
+  viewedNote.textContent = error || `Ticks sync with Viewed on ${SITE}: ${viewed.size} of ${plural(HOST.viewedTotal || viewed.size, 'file')} viewed.`;
 }
 let viewedQueue = Promise.resolve();
 // Files whose Viewed mark is being sent to GitHub: a check of GitHub's state must not undo them meanwhile.
@@ -834,7 +914,7 @@ function syncFile(file) {
     if (want === viewed.has(file)) return;
     const result = await ask('viewed', { path: file, viewed: want });
     if (result.ok) { if (want) viewed.add(file); else viewed.delete(file); refreshViewed(); }
-    else refreshViewed(result.error || 'Could not update Viewed on GitHub.');
+    else refreshViewed(result.error || `Could not update Viewed on ${SITE}.`);
   }).finally(() => { if (sending.get(file) > 1) sending.set(file, sending.get(file) - 1); else sending.delete(file); });
 }
 // Viewed marks made or cleared on GitHub while this report is open: tick or untick that file's symbols here.
@@ -876,7 +956,7 @@ function refreshProgress() {
     if (talk) talk.textContent = talkText(s);
     const needle = filter.text.toLowerCase();
     const match = !needle || s.name.toLowerCase().includes(needle) || s.file.toLowerCase().includes(needle);
-    w.parentElement.hidden = !match || (filter.hideDone && done) || (filter.hideContext && s.status === 'unchanged');
+    w.parentElement.hidden = !match || (filter.hideDone && done) || (filter.hideContext && s.status === 'unchanged') || (filter.hideFormatting && s.formatting_only);
   });
   // Say so when a filter leaves a list empty.
   document.querySelectorAll('ol.order, ul.plain').forEach(list => {
@@ -984,6 +1064,15 @@ function chartText(f, view, sel) {
     if (!shown(e.from) || !shown(e.to)) continue;
     out += `  n${e.from} ${e.call ? '-->' : '-.->'}${e.via ? `|"${mm(e.via)}"|` : ''} n${e.to}\n`;
   }
+  // Calls the PR removed, dotted red, only between boxes already drawn. Coloured by link position, so drawn last.
+  let link = f.edges.filter(e => shown(e.from) && shown(e.to)).length;
+  f.symbols.forEach((s, i) => {
+    for (const l of s.removed_links || []) {
+      const to = f.symbols.findIndex(t => t.file === l.file && t.line === l.line && t.name === l.name);
+      if (to < 0 || !shown(i) || !shown(to)) continue;
+      out += `  n${i} -.->|"no longer ${l.call ? 'calls' : 'uses'}"| n${to}\n  linkStyle ${link++} stroke:#e03131,color:#e03131\n`;
+    }
+  });
   out += CLASSES;
   f.symbols.forEach((s, i) => { if (shown(i)) out += `  class n${i} ${s.status}\n`; });
   if (sel != null && shown(sel)) out += `  class n${sel} sel\n`;
@@ -1129,6 +1218,12 @@ function select(key, focusLine) {
     const u = editorUrl(file, line);
     return u ? h('a', { class: cls, href: u, 'data-file': file, 'data-line': line }, label) : h('span', { class: cls }, label);
   };
+  for (const l of sym.removed_links || []) {
+    const to = flow ? flow.symbols.findIndex(s => s.file === l.file && s.line === l.line && s.name === l.name) : -1;
+    rel.append(h('span', { class: 'k' }, l.call ? 'No longer calls' : 'No longer uses'),
+      to >= 0 ? h('button', { class: 'v', onclick: () => follow(`f${fi}:${to}`) }, l.name) : fileLink(l.file, l.line, l.name, 'v'),
+      h('span', { class: 'l', title: 'Line number before this PR' }, `was line ${l.was_line}`));
+  }
   // Unchanged code outside the PR is reference, not navigation: it folds away so the code stays in view.
   let outside = null;
   if (sym.callers && sym.callers.length) {
@@ -1168,20 +1263,51 @@ function select(key, focusLine) {
     const changed = new Set(sym.code.changed);
     const canComment = vsc && HOST.prUrl;
     const removed = {};
-    for (const b of sym.code.removed || []) (removed[b.before] ||= []).push(...b.lines);
+    // Moved blocks are labelled, not compared word by word: they are not an edit of what is beside them.
+    const movedIn = sym.code.moved_from || [];
+    const movedAt = n => movedIn.find(m => n >= m.line && n < m.line + m.count);
+    const addedMarks = {};
+    for (const b of sym.code.removed || []) {
+      const rows = b.lines.map(text => ({ text }));
+      for (const m of b.moved_to || []) rows.forEach((r, i) => { if (i >= m.offset && i < m.offset + m.count) r.moved = m; });
+      const came = [];
+      for (let n = b.before; n < b.before + b.added; n++) came.push(movedAt(n) ? '' : sym.code.lines[n - sym.code.start] ?? '');
+      for (const { i, j, d } of pairLines(rows.map(r => r.moved ? '' : r.text), came)) {
+        rows[i].marks = d.old;
+        addedMarks[b.before + j] = d.now;
+      }
+      (removed[b.before] ||= []).push(...rows);
+    }
+    // "moved to file:line" on the first line of the block, a link when the report shows that code.
+    const movedLabel = (word, file, line, key) => key
+      ? h('button', { class: 'mv go', onclick: () => follow(key, line) }, `${word} ${base(file)}:${line}`)
+      : h('span', { class: 'mv', title: file }, `${word} ${base(file)}:${line}`);
     let focusEl = null;
+    const removedAt = n => {
+      let movedRun = null;
+      for (const gone of removed[n] || []) {
+        const m = gone.moved;
+        inner.append(h('div', { class: 'ln del' + (m ? ' moved' : '') }, h('span', { class: 'n' }, '−'), h('span', { class: 't' }, marked(gone.text, gone.marks)),
+          m && m !== movedRun ? movedLabel('moved to', m.file, m.line, findSymbol(m.file, m.line)) : null));
+        movedRun = m;
+      }
+    };
     sym.code.lines.forEach((text, k) => {
       const n = sym.code.start + k, u = editorUrl(sym.file, n);
-      for (const gone of removed[n] || []) inner.append(h('div', { class: 'ln del' }, h('span', { class: 'n' }, '−'), h('span', { class: 't' }, tint(gone))));
-      const row = h('div', { class: 'ln' + (changed.has(n) ? ' add' : '') + (calls[n] ? ' call' : '') + (n === focusLine ? ' focus' : ''), 'data-n': n },
+      removedAt(n);
+      const from = movedAt(n);
+      const row = h('div', { class: 'ln' + (changed.has(n) ? ' add' : '') + (calls[n] ? ' call' : '') + (n === focusLine ? ' focus' : '') + (from ? ' moved' : ''), 'data-n': n },
         u ? h('a', { class: 'n', href: u, 'data-file': sym.file, 'data-line': n, title: 'Open this line in the editor' }, n) : h('span', { class: 'n' }, n),
-        // GitHub accepts comments on lines the pull request changed.
+        // Hosts accept comments on lines the pull request changed.
         canComment ? (changed.has(n) ? h('a', { class: 'cm', href: '#', title: `Comment on line ${n}`, 'aria-label': `Comment on line ${n}`, 'data-comment': sym.file, 'data-line': n }, '+') : h('span', { class: 'cm off' })) : null,
-        h('span', { class: 't' }, tint(text)),
+        h('span', { class: 't' }, marked(text, addedMarks[n])),
+        // Old line numbers: there is nothing in the report to jump to. Shown where the block starts.
+        from && (n === from.line || n === sym.code.start) ? movedLabel('moved from', from.file, from.from_line) : null,
         (calls[n] || []).map(t => h('button', { class: 'go', title: 'Show ' + flow.symbols[t].name, onclick: () => follow(`f${fi}:${t}`) }, flow.symbols[t].name)));
       if (n === focusLine) focusEl = row;
       inner.append(row);
     });
+    removedAt(sym.code.start + sym.code.lines.length);
     src.append(inner);
     lineNotes(sym, inner);
     foldUnchanged(inner, focusLine);
@@ -1236,6 +1362,8 @@ function symRow(key, s) {
         h('span', { class: 'file', title: s.file }, `${base(s.file)}:${lines(s)}`),
         h('span', { title: s.file }, dir(s.file)),
         h('span', { class: 'stale', hidden: 'hidden' }, 'changed since your review'),
+        s.formatting_only ? h('span', {}, 'formatting only') : null,
+        (s.removed_links || []).length ? h('span', { class: 'gonecall' }, s.removed_links.map(l => `no longer ${l.call ? 'calls' : 'uses'} ${l.name}`).join(', ')) : null,
         threadsIn(s).length ? h('span', { class: 'talk' }, talkText(s)) : null,
         ciIn(s).length ? h('span', { class: 'flag' + (ciIn(s).some(p => p.level === 'error') ? '' : ' note'), title: ciIn(s).map(p => p.title || p.message).join('\n') }, ciIn(s).some(p => p.level === 'error') ? 'fails in CI' : 'CI warning') : null,
         warns || notes ? h('span', { class: 'flag' + (warns ? '' : ' note'), title: s.flags.map(f => f.text).join('\n') }, flagLabel(s.flags, warns)) : null,
@@ -1290,11 +1418,11 @@ add(
   h('div', { class: 'range' }, h('code', {}, R.head), h('span', { class: 'to' }, 'compared with'), h('code', {}, R.base),
     R.ticket ? [h('span', { class: 'to' }, 'for ticket'), R.ticket.url ? h('a', { class: 'ticket', href: R.ticket.url, title: 'Open the ticket' }, R.ticket.key) : h('code', { title: 'Set a ticket link in the settings to make this a link' }, R.ticket.key)] : null),
   HOST.prUrl || HOST.checks || HOST.decision ? h('div', { class: 'range' },
-    HOST.prUrl ? h('a', { class: 'gh', href: HOST.prUrl, title: 'Open this pull request on GitHub' }, 'Open on GitHub ↗') : null,
+    HOST.prUrl ? h('a', { class: 'gh', href: HOST.prUrl, title: `Open this pull request on ${SITE}` }, `${OPEN_ON} ↗`) : null,
     ci.issues.map(i => h('a', { class: 'issue', href: i.url, title: `${i.title} (${i.state.toLowerCase()})` }, `Closes #${i.number}`, h('span', {}, i.title))),
     HOST.switchTo ? h('button', { class: 'gh', 'data-post': 'checkout', 'data-lock': '', title: 'Your files are on another branch, so links are matched by name. This stashes your changes and switches to the pull request, so the editor resolves links exactly. Return switches you back.' }, `Switch to ${HOST.switchTo}`) : null,
     HOST.returnTo ? h('button', { class: 'gh', 'data-post': 'return', 'data-lock': '', title: 'Switch back and restore the changes stashed when you switched' }, `Return to ${HOST.returnTo}`) : null,
-    HOST.checks ? h('a', { class: 'state ' + ({ SUCCESS: 'good', FAILURE: 'bad', ERROR: 'bad' }[HOST.checks] || ''), href: HOST.prUrl + '/checks' },
+    HOST.checks ? h('a', { class: 'state ' + ({ SUCCESS: 'good', FAILURE: 'bad', ERROR: 'bad' }[HOST.checks] || ''), href: HOST.checksUrl || HOST.prUrl + '/checks' },
       ({ SUCCESS: 'Checks passing', FAILURE: 'Checks failing', ERROR: 'Checks failing', PENDING: 'Checks running', EXPECTED: 'Checks running' }[HOST.checks] || 'Checks: ' + HOST.checks.toLowerCase())) : null,
     HOST.decision ? h('span', { class: 'state ' + ({ APPROVED: 'good', CHANGES_REQUESTED: 'bad' }[HOST.decision] || '') },
       ({ APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' }[HOST.decision] || HOST.decision)) : null) : null,
@@ -1308,7 +1436,8 @@ add(
   h('div', { class: 'tools' },
     h('input', { id: 'filter', type: 'search', placeholder: 'Filter by name or file', 'aria-label': 'Filter symbols by name or file',
       oninput: e => { filter.text = e.target.value.trim(); refreshProgress(); } }),
-    ...[['hideDone', 'Hide reviewed'], ['hideContext', 'Hide unchanged context']].map(([key, label]) =>
+    ...[['hideDone', 'Hide reviewed'], ['hideContext', 'Hide unchanged context'],
+      ...(n => n ? [['hideFormatting', `Hide formatting-only (${n})`]] : [])(everySym().filter(s => s.formatting_only).length)].map(([key, label]) =>
       h('button', { 'aria-pressed': 'false', onclick: e => { filter[key] = !filter[key]; e.currentTarget.setAttribute('aria-pressed', filter[key]); refreshProgress(); } }, label)),
     viewedNote),
   // Left out when the one flow's own line would say the same.
@@ -1467,7 +1596,7 @@ R.flows.forEach((f, fi) => {
   dv.redraw = idx => { dv.sel = idx; paint(); };
   depViews[fi] = dv;
   paint();
-  views.push(['Dependencies', h('div', { class: 'view' }, modes, h('p', { class: 'note' }, 'Solid lines call, dotted lines use. Select a box to see its code.'), dep)]);
+  views.push(['Dependencies', h('div', { class: 'view' }, modes, h('p', { class: 'note' }, 'Solid lines call, dotted lines use', f.symbols.some(s => s.removed_links) ? ', red dotted lines were removed by this PR' : '', '. Select a box to see its code.'), dep)]);
   diagrams.push(diagram);
   // All sequences share one tab, with a picker when there are several, so the tabs stay on one line.
   if (f.sequences.length) {

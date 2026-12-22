@@ -49,6 +49,12 @@ fn symbol(s: &Value) -> String {
     if let Some(sig) = s.get("signature") {
         let _ = write!(out, " signature: {} => {}", text(&sig["before"]), text(&sig["after"]));
     }
+    if s["formatting_only"].as_bool() == Some(true) {
+        out.push_str(" formatting only");
+    }
+    for l in s["removed_links"].as_array().into_iter().flatten() {
+        let _ = write!(out, " no longer {} {} ({}:{}, was line {})", if l["call"].as_bool() == Some(true) { "calls" } else { "uses" }, text(&l["name"]), text(&l["file"]), l["line"], l["was_line"]);
+    }
     for f in s["flags"].as_array().into_iter().flatten() {
         let _ = write!(out, " {}: {}", text(&f["level"]), text(&f["text"]));
     }
@@ -83,6 +89,26 @@ fn digest(report: &Value) -> String {
         }
         for t in f["run_tests"].as_array().into_iter().flatten() {
             let _ = writeln!(o, "  run: {}", text(t));
+        }
+    }
+    // Moved blocks, from both ends, once each however many symbols show them.
+    let mut moved = std::collections::BTreeSet::new();
+    let flows = report["flows"].as_array().into_iter().flatten().filter_map(|f| f["symbols"].as_array());
+    for s in flows.chain(report["isolated"].as_array()).chain(report["tests"].as_array()).flatten() {
+        let file = text(&s["file"]);
+        for m in s["code"]["moved_from"].as_array().into_iter().flatten() {
+            moved.insert(format!("{file}:{} moved from {}:{}, {} lines", m["line"], text(&m["file"]), m["from_line"], m["count"]));
+        }
+        for b in s["code"]["removed"].as_array().into_iter().flatten() {
+            for m in b["moved_to"].as_array().into_iter().flatten() {
+                moved.insert(format!("in {file}: removed lines moved to {}:{}, {} lines", text(&m["file"]), m["line"], m["count"]));
+            }
+        }
+    }
+    if !moved.is_empty() {
+        let _ = writeln!(o, "\nmoved blocks:");
+        for m in moved {
+            let _ = writeln!(o, "  {m}");
         }
     }
     for (title, key) in [("isolated", "isolated"), ("tests", "tests")] {
@@ -213,6 +239,26 @@ fn go_basic() {
 }
 
 #[test]
+fn java_basic() {
+    check("java-basic");
+}
+
+#[test]
+fn csharp_basic() {
+    check("csharp-basic");
+}
+
+#[test]
+fn http_spring() {
+    check("http-spring");
+}
+
+#[test]
+fn http_aspnet() {
+    check("http-aspnet");
+}
+
+#[test]
 fn http_express() {
     check("http-express");
 }
@@ -245,4 +291,19 @@ fn yaml_config() {
 #[test]
 fn terraform() {
     check("terraform");
+}
+
+#[test]
+fn formatting_only() {
+    check("formatting-only");
+}
+
+#[test]
+fn moved_block() {
+    check("moved-block");
+}
+
+#[test]
+fn removed_link() {
+    check("removed-link");
 }

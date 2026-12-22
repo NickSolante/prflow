@@ -14,6 +14,8 @@ pub enum Lang {
     Rust,
     Python,
     Go,
+    Java,
+    CSharp,
     /// CSS, SCSS and Less: only class rules are read, for CSS-module links.
     Css,
     /// Only its keys are read, so a change can name the part of the config it is in.
@@ -33,6 +35,8 @@ impl Lang {
             "rs" => Lang::Rust,
             "py" => Lang::Python,
             "go" => Lang::Go,
+            "java" => Lang::Java,
+            "cs" => Lang::CSharp,
             "css" | "scss" | "sass" | "less" => Lang::Css,
             // A lockfile's keys are package versions, not anything a reviewer reads.
             "yaml" | "yml" if file != "pnpm-lock.yaml" => Lang::Yaml,
@@ -51,6 +55,8 @@ impl Lang {
             Lang::Go => 3,
             Lang::Yaml => 4,
             Lang::Terraform => 5,
+            Lang::Java => 6,
+            Lang::CSharp => 7,
         }
     }
 
@@ -62,6 +68,8 @@ impl Lang {
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
             Lang::Go => tree_sitter_go::LANGUAGE.into(),
+            Lang::Java => tree_sitter_java::LANGUAGE.into(),
+            Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
             Lang::Yaml => tree_sitter_yaml::LANGUAGE.into(),
             Lang::Terraform => tree_sitter_hcl::LANGUAGE.into(),
             Lang::Css => unreachable!("stylesheets are not parsed with tree-sitter"),
@@ -91,6 +99,8 @@ pub enum Kind {
     Key,
     /// A Terraform block, named as Terraform refers to it.
     Block,
+    /// A C# property.
+    Property,
 }
 
 impl Kind {
@@ -158,6 +168,8 @@ pub struct Ref {
     pub self_recv: bool,
     /// Receiver is a single plain identifier (`utils.name`, `pkg.Name`).
     pub recv_ident: bool,
+    /// Java and C#: the receiver's name (`repo`, `Math`, `super`), used to tell types apart.
+    pub qualifier: Option<String>,
     pub ctx: Vec<Ctx>,
 }
 
@@ -167,6 +179,8 @@ pub struct ParsedFile {
     /// `defs[0]` is always the Module pseudo-definition.
     pub defs: Vec<Def>,
     pub refs: Vec<Ref>,
+    /// Java and C#: (type, type whose members it can use unqualified): base types and outer classes.
+    pub supers: Vec<(String, String)>,
     /// Every identifier in the file, imports included.
     pub idents: HashSet<String>,
     /// Text of all import statements, used to tell same-named symbols apart.
@@ -261,6 +275,29 @@ impl ParsedFile {
     }
 }
 
+/// Lines (1-based) that are part of a string spanning several lines, where whitespace is data.
+pub fn multiline_string_lines(lang: Lang, src: &[u8]) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    let mut parser = Parser::new();
+    if parser.set_language(&lang.grammar()).is_err() {
+        return out;
+    }
+    let Some(tree) = parser.parse(src, None) else { return out };
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        let (first, last) = (n.start_position().row, n.end_position().row);
+        if first == last {
+            continue;
+        }
+        if ["string", "heredoc", "block_scalar", "template_literal"].iter().any(|k| n.kind().contains(k)) {
+            out.extend(first + 1..=last + 1);
+        }
+        let mut cursor = n.walk();
+        stack.extend(n.children(&mut cursor));
+    }
+    out
+}
+
 pub fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -287,6 +324,8 @@ fn is_import_kind(kind: &str) -> bool {
             | "use_declaration"
             | "extern_crate_declaration"
             | "package_clause"
+            | "package_declaration"
+            | "using_directive"
     )
 }
 
@@ -459,8 +498,80 @@ fn classify<'a>(
             }
             _ => None,
         },
+        Lang::Java => match k {
+            "class_declaration" | "record_declaration" => named(Kind::Class, n, src),
+            "interface_declaration" | "annotation_type_declaration" => named(Kind::Interface, n, src),
+            "enum_declaration" => named(Kind::Enum, n, src),
+            "method_declaration" | "constructor_declaration" | "compact_constructor_declaration" => named(Kind::Method, n, src),
+            "variable_declarator" => {
+                // Only constants: interface fields, and `static final` fields.
+                let decl = up.0?;
+                let constant = decl.kind() == "constant_declaration"
+                    || (decl.kind() == "field_declaration" && {
+                        let mut w = decl.walk();
+                        decl.children(&mut w).any(|c| {
+                            c.kind() == "modifiers" && {
+                                let words: Vec<&str> = text(c, src).split_whitespace().collect();
+                                words.contains(&"static") && words.contains(&"final")
+                            }
+                        })
+                    });
+                constant.then(|| named(Kind::Const, n, src)).flatten()
+            }
+            _ => None,
+        },
+        Lang::CSharp => match k {
+            "class_declaration" | "record_declaration" => named(Kind::Class, n, src),
+            "struct_declaration" => named(Kind::Struct, n, src),
+            "interface_declaration" => named(Kind::Interface, n, src),
+            "enum_declaration" => named(Kind::Enum, n, src),
+            "delegate_declaration" => named(Kind::Type, n, src),
+            "method_declaration" | "constructor_declaration" => named(Kind::Method, n, src),
+            "property_declaration" => named(Kind::Property, n, src),
+            "variable_declarator" => {
+                let decl = up.1?;
+                if decl.kind() != "field_declaration" {
+                    return None;
+                }
+                let mut w = decl.walk();
+                let words: Vec<&str> = decl.children(&mut w).filter(|c| c.kind() == "modifier").map(|c| text(c, src)).collect();
+                let constant = words.contains(&"const") || (words.contains(&"static") && words.contains(&"readonly"));
+                constant.then(|| named(Kind::Const, n, src)).flatten()
+            }
+            _ => None,
+        },
         Lang::Css | Lang::Yaml | Lang::Terraform => None,
     }
+}
+
+/// Names of the types a Java or C# type declaration extends or implements.
+fn super_types(n: Node, src: &[u8]) -> Vec<String> {
+    fn name_of(t: Node, src: &[u8]) -> Option<String> {
+        match t.kind() {
+            "type_identifier" | "identifier" => Some(text(t, src).to_string()),
+            "generic_type" | "generic_name" => t.named_child(0).and_then(|c| name_of(c, src)),
+            "qualified_name" => field(t, "name").and_then(|c| name_of(c, src)),
+            "scoped_type_identifier" => t.named_child(t.named_child_count().saturating_sub(1) as u32).and_then(|c| name_of(c, src)),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    let mut w = n.walk();
+    for clause in n.named_children(&mut w) {
+        if !matches!(clause.kind(), "superclass" | "super_interfaces" | "extends_interfaces" | "base_list") {
+            continue;
+        }
+        let mut cw = clause.walk();
+        for t in clause.named_children(&mut cw) {
+            if t.kind() == "type_list" {
+                let mut tw = t.walk();
+                out.extend(t.named_children(&mut tw).filter_map(|x| name_of(x, src)));
+            } else {
+                out.extend(name_of(t, src));
+            }
+        }
+    }
+    out
 }
 
 /// Widen a definition to the statement that carries it (export, decorators, doc comments).
@@ -473,6 +584,20 @@ fn outer_range(n: Node, src: &[u8]) -> (usize, usize, usize, usize, bool) {
     ) {
         if let Some(p) = n.parent() {
             if p.named_child_count() == 1 {
+                o = p;
+            }
+        }
+    }
+    // A Java or C# field with one name covers its whole declaration, modifiers and annotations included.
+    if n.kind() == "variable_declarator" {
+        let mut p = n.parent();
+        if p.is_some_and(|p| p.kind() == "variable_declaration") {
+            p = p.and_then(|p| p.parent());
+        }
+        if let Some(p) = p.filter(|p| matches!(p.kind(), "field_declaration" | "constant_declaration")) {
+            let list = if n.parent() == Some(p) { p } else { n.parent().unwrap_or(p) };
+            let mut w = list.walk();
+            if list.named_children(&mut w).filter(|c| c.kind() == "variable_declarator").count() == 1 {
                 o = p;
             }
         }
@@ -531,8 +656,41 @@ fn clean_label(s: &str) -> String {
 /// because `Node::parent` re-walks the tree from the root on every call.
 fn shape(n: Node, ancestors: &[Node], src: &[u8]) -> (bool, bool, bool, bool, bool) {
     let (mut member, mut scoped, mut self_recv, mut recv_ident) = (false, false, false, false);
-    if let Some(&p) = ancestors.last() {
+    // C#: `Foo<int>` sits where the plain name `Foo` would.
+    let (name, above) = match ancestors.split_last() {
+        Some((&g, rest)) if g.kind() == "generic_name" => (g, rest),
+        _ => (n, ancestors),
+    };
+    if let Some(&p) = above.last() {
+        let n = name;
         let recv = match p.kind() {
+            "method_invocation" if is_field(p, "name", n) => {
+                member = true;
+                // No receiver means this class, one it extends, or one around it.
+                self_recv = field(p, "object").is_none();
+                field(p, "object")
+            }
+            "invocation_expression" if is_field(p, "function", n) => {
+                member = true;
+                self_recv = true;
+                None
+            }
+            "field_access" if is_field(p, "field", n) => {
+                member = true;
+                field(p, "object")
+            }
+            "member_access_expression" if is_field(p, "name", n) => {
+                member = true;
+                field(p, "expression")
+            }
+            "member_binding_expression" if is_field(p, "name", n) => {
+                member = true;
+                None
+            }
+            "qualified_name" if is_field(p, "name", n) => {
+                scoped = true;
+                field(p, "qualifier")
+            }
             "member_expression" if is_field(p, "property", n) => {
                 member = true;
                 field(p, "object")
@@ -555,7 +713,7 @@ fn shape(n: Node, ancestors: &[Node], src: &[u8]) -> (bool, bool, bool, bool, bo
             }
             _ => None,
         };
-        self_recv = recv.is_some_and(|r| matches!(text(r, src), "this" | "self" | "Self" | "super"));
+        self_recv |= recv.is_some_and(|r| matches!(text(r, src), "this" | "self" | "Self" | "super" | "base"));
         recv_ident = recv.is_some_and(|r| matches!(r.kind(), "identifier" | "package_identifier"));
     }
     let mut cur = n;
@@ -578,6 +736,22 @@ fn shape(n: Node, ancestors: &[Node], src: &[u8]) -> (bool, bool, bool, bool, bo
                 call = is_field(p, "name", cur);
                 break;
             }
+            "method_invocation" => {
+                call = is_field(p, "name", cur);
+                break;
+            }
+            "invocation_expression" => {
+                call = is_field(p, "function", cur);
+                break;
+            }
+            "object_creation_expression" => {
+                call = is_field(p, "type", cur);
+                break;
+            }
+            "member_access_expression" | "member_binding_expression" | "qualified_name" if is_field(p, "name", cur) => cur = p,
+            "generic_name" => cur = p,
+            // Java: `new Box<String>()`.
+            "generic_type" if p.named_child(0) == Some(cur) && p.parent().is_some_and(|g| g.kind() == "object_creation_expression") => cur = p,
             "member_expression" if is_field(p, "property", cur) => cur = p,
             "field_expression" if is_field(p, "field", cur) => cur = p,
             "attribute" if is_field(p, "attribute", cur) => cur = p,
@@ -589,6 +763,64 @@ fn shape(n: Node, ancestors: &[Node], src: &[u8]) -> (bool, bool, bool, bool, bo
         }
     }
     (call, member, scoped, self_recv, recv_ident)
+}
+
+/// Java and C#: the name of what a member is reached through, when it is a plain name or
+/// ends in a type name (`repo`, `super`, `java.util.Objects`).
+fn qualifier(n: Node, ancestors: &[Node], src: &[u8]) -> Option<String> {
+    let (n, p) = match ancestors {
+        [.., p, g] if g.kind() == "generic_name" => (*g, *p),
+        [.., p] => (n, *p),
+        [] => return None,
+    };
+    let recv = match p.kind() {
+        "method_invocation" if is_field(p, "name", n) => field(p, "object"),
+        "field_access" if is_field(p, "field", n) => field(p, "object"),
+        "member_access_expression" if is_field(p, "name", n) => field(p, "expression"),
+        _ => None,
+    }?;
+    match recv.kind() {
+        "identifier" | "predefined_type" | "super" | "base" => Some(text(recv, src).to_string()),
+        "generic_name" => recv.named_child(0).map(|c| text(c, src).to_string()),
+        "field_access" | "member_access_expression" => field(recv, "field")
+            .or_else(|| field(recv, "name"))
+            .map(|c| text(c, src).to_string())
+            .filter(|s| s.starts_with(char::is_uppercase)),
+        _ => None,
+    }
+}
+
+/// The name a C# `namespace A.B` declares, which refers to nothing.
+fn in_namespace_name(ancestors: &[Node]) -> bool {
+    ancestors
+        .iter()
+        .rev()
+        .find(|a| a.kind() != "qualified_name")
+        .is_some_and(|a| matches!(a.kind(), "namespace_declaration" | "file_scoped_namespace_declaration"))
+}
+
+/// Records the line span of each top-level statement. C# namespaces only wrap them, so their
+/// contents count as top level.
+fn top_level(n: Node, out: &mut Vec<(usize, usize, bool)>) {
+    let mut w = n.walk();
+    for child in n.children(&mut w) {
+        let k = child.kind();
+        match k {
+            "namespace_declaration" => {
+                if let Some(body) = field(child, "body") {
+                    top_level(body, out);
+                }
+            }
+            "file_scoped_namespace_declaration" => top_level(child, out),
+            // Braces, semicolons and the namespace's own name are not code.
+            _ if matches!(n.kind(), "declaration_list" | "file_scoped_namespace_declaration")
+                && (!child.is_named() || field(n, "name") == Some(child)) => {}
+            _ => {
+                let ignorable = is_import_kind(k) || k.contains("comment");
+                out.push((child.start_position().row + 1, child.end_position().row + 1, ignorable));
+            }
+        }
+    }
 }
 
 fn control_ctx(n: Node, ancestors: &[Node], src: &[u8]) -> Vec<Ctx> {
@@ -610,7 +842,7 @@ fn control_ctx(n: Node, ancestors: &[Node], src: &[u8]) -> Vec<Ctx> {
                     out.push(Ctx { id: p.id(), start: p.start_byte(), kind: CtxKind::If, label, branch });
                 }
             }
-            "for_statement" | "for_in_statement" | "while_statement" | "do_statement"
+            "for_statement" | "for_in_statement" | "while_statement" | "do_statement" | "enhanced_for_statement" | "foreach_statement"
             | "for_expression" | "while_expression" | "loop_expression" => {
                 if let Some(body) = field(p, "body").filter(|b| b.id() == c.id()) {
                     let head = src.get(p.start_byte()..body.start_byte()).unwrap_or_default();
@@ -636,7 +868,9 @@ fn signature_of(n: Node, src: &[u8]) -> Option<String> {
     // One line, without the padding a multi-line parameter list leaves behind.
     let tidy = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").replace("( ", "(").replace(", )", ")").replace(" )", ")");
     let mut out = tidy(text(params, src));
-    if let Some(ret) = field(f, "return_type").or_else(|| field(f, "result")) {
+    // Java calls the return type `type`, C# calls it `returns`.
+    let ret = field(f, "return_type").or_else(|| field(f, "result")).or_else(|| field(f, "type")).or_else(|| field(f, "returns"));
+    if let Some(ret) = ret {
         let ret = tidy(text(ret, src));
         out.push_str(if ret.starts_with(':') { "" } else { " -> " });
         out.push_str(&ret);
@@ -923,6 +1157,7 @@ fn parse_css(path: &str, src: &[u8]) -> ParsedFile {
         lang: Lang::Css,
         defs,
         refs: Vec::new(),
+        supers: Vec::new(),
         idents,
         imports: String::new(),
         top_spans: vec![(1, total_lines, false)],
@@ -969,17 +1204,25 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
     // and locals belong to the function that holds them.
     type Up<'t> = (Option<Node<'t>>, Option<Node<'t>>);
     let mut stack: Vec<(Node, Option<usize>, Up)> = vec![(root, None, (None, None))];
+    // In Java and C# every kind of type holds members.
+    let jvm = matches!(lang, Lang::Java | Lang::CSharp);
+    let holds = |k: Kind| k.is_container() || (jvm && k.is_type_like());
+    let mut supers: Vec<(String, String)> = Vec::new();
     while let Some((n, parent, up)) = stack.pop() {
         let mut next_parent = parent;
         let mut descend = true;
         if let Some(found) = classify(n, lang, src, parent.map(|p| defs[p].kind), up) {
             let (start_byte, end_byte, start_line, end_line, test) = outer_range(n, src);
             let container = found.container.or_else(|| {
-                parent.filter(|&p| defs[p].kind.is_container()).map(|p| match &defs[p].container {
+                parent.filter(|&p| holds(defs[p].kind)).map(|p| match &defs[p].container {
                     Some(outer) if defs[p].kind == Kind::Namespace => format!("{outer}.{}", defs[p].name),
                     _ => defs[p].name.clone(),
                 })
             });
+            if jvm && found.kind.is_type_like() {
+                supers.extend(super_types(n, src).into_iter().map(|s| (found.name.clone(), s)));
+                supers.extend(container.clone().map(|outer| (found.name.clone(), outer)));
+            }
             defs.push(Def {
                 name: found.name,
                 container,
@@ -992,7 +1235,7 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
                 test: test || parent.is_some_and(|p| defs[p].test),
                 signature: matches!(found.kind, Kind::Function | Kind::Method).then(|| signature_of(n, src)).flatten(),
             });
-            if found.kind.is_container() {
+            if holds(found.kind) {
                 next_parent = Some(defs.len() - 1);
             } else {
                 descend = false;
@@ -1007,15 +1250,23 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
 
     debug_assert!(defs.windows(2).all(|w| w[0].start_byte <= w[1].start_byte));
 
-    let mut top_spans = Vec::new();
-    let mut w = root.walk();
-    for child in root.children(&mut w) {
-        let k = child.kind();
-        let ignorable = is_import_kind(k) || k.contains("comment");
-        top_spans.push((child.start_position().row + 1, child.end_position().row + 1, ignorable));
+    // Overloads share a name, so a before and after signature cannot be paired up.
+    if jvm {
+        let mut seen: std::collections::HashMap<(Option<String>, String), usize> = Default::default();
+        for d in &defs {
+            *seen.entry((d.container.clone(), d.name.clone())).or_default() += 1;
+        }
+        for d in &mut defs {
+            if seen[&(d.container.clone(), d.name.clone())] > 1 {
+                d.signature = None;
+            }
+        }
     }
 
-    let mut file = ParsedFile { path: path.to_string(), lang, defs, refs: Vec::new(), idents: HashSet::new(), imports: String::new(), top_spans, routes: Vec::new(), http_calls: Vec::new(), css_imports: Vec::new(), css_refs: Vec::new(), listeners: Vec::new(), emits: Vec::new(), entities: Vec::new(), sql_tables: Vec::new() };
+    let mut top_spans = Vec::new();
+    top_level(root, &mut top_spans);
+
+    let mut file = ParsedFile { path: path.to_string(), lang, defs, refs: Vec::new(), supers, idents: HashSet::new(), imports: String::new(), top_spans, routes: Vec::new(), http_calls: Vec::new(), css_imports: Vec::new(), css_refs: Vec::new(), listeners: Vec::new(), emits: Vec::new(), entities: Vec::new(), sql_tables: Vec::new() };
 
     // Pass 2: identifiers, each attributed to the innermost definition around it.
     let name_positions: HashSet<(u32, u32)> =
@@ -1041,9 +1292,15 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
                         file.idents.insert(name.to_string());
                     }
                     let (row, cols) = position(n, src);
-                    if import_depth.is_none() && !name_positions.contains(&(row, cols[0])) {
+                    let namespace = lang == Lang::CSharp && in_namespace_name(&ancestors);
+                    if import_depth.is_none() && !namespace && !name_positions.contains(&(row, cols[0])) {
                         let def = file.def_at_byte(n.start_byte());
-                        let (call, member, scoped, self_recv, recv_ident) = shape(n, &ancestors, src);
+                        let (call, mut member, mut scoped, self_recv, recv_ident) = shape(n, &ancestors, src);
+                        let qualifier = if jvm { qualifier(n, &ancestors, src) } else { None };
+                        // `Limits.MAX` reaches through a type, as `Limits::MAX` does.
+                        if !call && member && qualifier.as_deref().is_some_and(|q| q.starts_with(char::is_uppercase)) {
+                            (member, scoped) = (false, true);
+                        }
                         if member && recv_ident && !file.css_imports.is_empty() {
                             let recv = ancestors.last().and_then(|p| field(*p, "object")).map(|o| text(o, src)).unwrap_or("");
                             if let Some((_, source)) = file.css_imports.iter().find(|(local, _)| local == recv) {
@@ -1064,6 +1321,7 @@ pub fn parse(path: &str, lang: Lang, src: &[u8]) -> Option<ParsedFile> {
                             scoped,
                             self_recv,
                             recv_ident,
+                            qualifier,
                             ctx,
                         });
                     }
@@ -1223,6 +1481,7 @@ fn parse_terraform(path: &str, src: &[u8]) -> Option<ParsedFile> {
             signature: None,
         }],
         refs: Vec::new(),
+        supers: Vec::new(),
         idents: HashSet::new(),
         imports: String::new(),
         top_spans: Vec::new(),
@@ -1281,6 +1540,7 @@ fn parse_terraform(path: &str, src: &[u8]) -> Option<ParsedFile> {
                 scoped: false,
                 self_recv: false,
                 recv_ident: false,
+                qualifier: None,
                 ctx: Vec::new(),
             });
         }
@@ -1397,6 +1657,7 @@ fn parse_yaml(path: &str, src: &[u8]) -> Option<ParsedFile> {
         lang: Lang::Yaml,
         defs,
         refs: Vec::new(),
+        supers: Vec::new(),
         idents: HashSet::new(),
         imports: String::new(),
         top_spans: Vec::new(),
@@ -1425,6 +1686,10 @@ fn decorator_verb(name: &str) -> Option<String> {
 /// Cheap test that a file may declare a route: a quote followed by `/`, or by a verb and a space
 /// and `/` (Go 1.22 patterns such as "GET /users/{id}"). Files that fail it are not parsed for routes.
 pub fn may_declare_routes(src: &[u8]) -> bool {
+    // Spring and ASP.NET paths need not start with `/`.
+    if [&b"Mapping"[..], b"[Http", b"[Route("].iter().any(|m| src.windows(m.len()).any(|w| w == *m)) {
+        return true;
+    }
     let mut i = 0;
     while i + 1 < src.len() {
         if matches!(src[i], b'"' | b'\'' | b'`') {
@@ -1552,6 +1817,10 @@ impl RouteScan {
             (Lang::Go, "short_var_declaration" | "assignment_statement") => self.go_group(n, src, file),
             (Lang::Rust, "call_expression") => self.rust_route(n, src, file),
             (Lang::Rust, "attribute_item") => self.rust_attr(n, src, file),
+            (Lang::Java, "method_declaration") => self.spring_route(n, ancestors, src, file),
+            (Lang::CSharp, "method_declaration") => self.aspnet_route(n, ancestors, src, file),
+            (Lang::CSharp, "invocation_expression") => self.aspnet_map(n, src, file),
+            (Lang::CSharp, "variable_declarator") => self.aspnet_group(n, src, file),
             _ => {}
         }
     }
@@ -1845,6 +2114,134 @@ impl RouteScan {
         self.cands.push(Cand { def, methods: vec![verb.to_uppercase()], path, args: Vec::new(), mode: Mode::Direct, handler: None, recv: None, scopes: Vec::new(), call_byte: None });
     }
 
+    /// Spring: `@GetMapping("/{id}")` on a method, under the class's `@RequestMapping("/users")`.
+    /// A path that is not written out as a string is unknown, so nothing is added for it.
+    fn spring_route(&mut self, n: Node, ancestors: &[Node], src: &[u8], file: &ParsedFile) {
+        let mine = spring_annotations(n, src);
+        let Some(class) = ancestors.iter().rev().find(|a| matches!(a.kind(), "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration")) else { return };
+        let above = spring_annotations(*class, src);
+        // A Feign client's mappings describe requests it sends.
+        if above.iter().any(|(name, _)| *name == "FeignClient") {
+            return;
+        }
+        let prefixes = match above.iter().find(|(name, _)| *name == "RequestMapping") {
+            Some((_, a)) => match spring_paths(*a, src) {
+                Some(p) => p,
+                None => return,
+            },
+            None => vec![String::new()],
+        };
+        let Some(name) = field(n, "name") else { return };
+        let def = file.def_at_byte(name.start_byte());
+        for (name, annotation) in mine {
+            let methods = match name {
+                "RequestMapping" => spring_methods(annotation, src),
+                _ => match name.strip_suffix("Mapping").filter(|_| name.ends_with("Mapping")).and_then(decorator_verb) {
+                    Some(verb) => vec![verb],
+                    None => continue,
+                },
+            };
+            let Some(paths) = spring_paths(annotation, src) else { continue };
+            for prefix in &prefixes {
+                for path in &paths {
+                    let full = format!("{}/{}", prefix.trim_end_matches('/'), path.trim_start_matches('/'));
+                    self.direct(def, methods.clone(), full, None);
+                }
+            }
+        }
+    }
+
+    /// ASP.NET Core attribute routing: `[HttpGet("{id}")]` under the class's `[Route("api/[controller]")]`.
+    fn aspnet_route(&mut self, n: Node, ancestors: &[Node], src: &[u8], file: &ParsedFile) {
+        let mine = attributes(n, src);
+        let verbs: Vec<(String, Option<Option<String>>)> = mine
+            .iter()
+            .filter_map(|(name, arg)| Some((name.strip_prefix("Http").and_then(decorator_verb)?, arg.clone())))
+            .collect();
+        if verbs.is_empty() {
+            return;
+        }
+        let Some(class) = ancestors.iter().rev().find(|a| a.kind() == "class_declaration") else { return };
+        let (Some(class_name), Some(name)) = (field(*class, "name"), field(n, "name")) else { return };
+        let class_name = text(class_name, src);
+        let controller = class_name.strip_suffix("Controller").unwrap_or(class_name);
+        let method_name = text(name, src);
+        let action = method_name.strip_suffix("Async").unwrap_or(method_name);
+        let prefixes: Vec<Option<String>> = attributes(*class, src).into_iter().filter(|(a, _)| a == "Route").filter_map(|(_, p)| p).collect();
+        // A template that is not a plain string leaves the path unknown.
+        if prefixes.iter().any(Option::is_none) {
+            return;
+        }
+        let prefixes: Vec<String> = prefixes.into_iter().flatten().collect();
+        let own_route = mine.iter().find(|(a, _)| a == "Route").and_then(|(_, p)| p.clone());
+        let def = file.def_at_byte(name.start_byte());
+        for (verb, template) in verbs {
+            let template = match template.or_else(|| own_route.clone()) {
+                Some(Some(t)) => Some(t),
+                Some(None) => continue,
+                None => None,
+            };
+            // With no template anywhere the path is decided by conventions set elsewhere.
+            if template.is_none() && prefixes.is_empty() {
+                continue;
+            }
+            let template = template.unwrap_or_default();
+            let rooted = template.starts_with('/') || template.starts_with("~/");
+            let under = if rooted || prefixes.is_empty() { vec![String::new()] } else { prefixes.clone() };
+            for prefix in under {
+                let full = format!("{}/{}", prefix.trim_end_matches('/'), template.trim_start_matches('~').trim_start_matches('/'))
+                    .replace("[controller]", controller)
+                    .replace("[action]", action);
+                self.direct(def, vec![verb.clone()], full, None);
+            }
+        }
+    }
+
+    /// Minimal APIs: `app.MapGet("/x", Handler)`, also on a `MapGroup` prefix.
+    fn aspnet_map(&mut self, n: Node, src: &[u8], file: &ParsedFile) {
+        let Some((receiver, name)) = member_call(n, src) else { return };
+        let Some(verb) = name.strip_prefix("Map").and_then(decorator_verb) else { return };
+        let args = cs_args(n);
+        let (Some(path), Some(handler)) = (args.first().and_then(|a| str_lit(*a, src)), args.get(1)) else { return };
+        let handler = match handler.kind() {
+            "lambda_expression" | "anonymous_method_expression" => None,
+            "identifier" => Some(text(*handler, src).to_string()),
+            // `Users.List` keeps its owner, so that only that type's method matches.
+            "member_access_expression" if field(*handler, "expression").is_some_and(|e| e.kind() == "identifier") => {
+                Some(text(*handler, src).to_string())
+            }
+            _ => return,
+        };
+        let def = file.def_at_byte(n.start_byte());
+        let mut path = path;
+        let mut recv = None;
+        if receiver.kind() == "identifier" {
+            recv = Some(text(receiver, src).to_string());
+        } else if let Some((parent, prefix)) = map_group(receiver, src) {
+            recv = parent;
+            path = format!("{}/{}", prefix.trim_end_matches('/'), path.trim_start_matches('/'));
+        }
+        self.direct(def, vec![verb], path, handler);
+        if let Some(c) = self.cands.last_mut() {
+            c.recv = recv;
+        }
+    }
+
+    /// `var users = app.MapGroup("/users");`
+    fn aspnet_group(&mut self, n: Node, src: &[u8], file: &ParsedFile) {
+        let Some(var) = field(n, "name") else { return };
+        let Some(value) = n.named_child(n.named_child_count().saturating_sub(1) as u32) else { return };
+        let Some(group) = map_group(value, src) else { return };
+        let def = file.def_at_byte(n.start_byte());
+        self.groups.push(((def, text(var, src).to_string()), group));
+    }
+
+    /// A route whose handler is already known.
+    fn direct(&mut self, def: usize, methods: Vec<String>, path: String, handler: Option<String>) {
+        let path = path.trim_end_matches('/').to_string();
+        self.cands.push(Cand { def, methods, path, args: Vec::new(), mode: Mode::Direct, handler, recv: None, scopes: Vec::new(), call_byte: None });
+    }
+
     fn prefix_of(&self, def: usize, var: &str, depth: usize) -> String {
         if depth > 6 {
             return String::new();
@@ -1905,6 +2302,118 @@ impl RouteScan {
         file.http_calls.retain(|h| !as_routes.contains(&h.byte));
         file.routes.extend(out);
     }
+}
+
+/// (annotation name, annotation) on a Java declaration.
+fn spring_annotations<'a, 's>(n: Node<'a>, src: &'s [u8]) -> Vec<(&'s str, Node<'a>)> {
+    let mut w = n.walk();
+    let Some(modifiers) = n.named_children(&mut w).find(|c| c.kind() == "modifiers") else { return Vec::new() };
+    let mut w = modifiers.walk();
+    modifiers
+        .named_children(&mut w)
+        .filter_map(|a| Some((text(field(a, "name")?, src).rsplit('.').next()?, a)))
+        .collect()
+}
+
+/// `value` or `path` of a mapping annotation: `[""]` when it gives none, None when it is not
+/// written out as strings.
+fn spring_paths(annotation: Node, src: &[u8]) -> Option<Vec<String>> {
+    let Some(args) = field(annotation, "arguments") else { return Some(vec![String::new()]) };
+    let mut w = args.walk();
+    for a in args.named_children(&mut w).filter(|a| !a.kind().contains("comment")) {
+        let value = if a.kind() == "element_value_pair" {
+            if !matches!(text(field(a, "key")?, src), "value" | "path") {
+                continue;
+            }
+            field(a, "value")?
+        } else {
+            a
+        };
+        if value.kind() == "element_value_array_initializer" {
+            let mut vw = value.walk();
+            return value.named_children(&mut vw).map(|v| str_lit(v, src)).collect();
+        }
+        return str_lit(value, src).map(|p| vec![p]);
+    }
+    Some(vec![String::new()])
+}
+
+/// `method = RequestMethod.GET` of a `@RequestMapping`; any method when it names none.
+fn spring_methods(annotation: Node, src: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(args) = field(annotation, "arguments") {
+        let mut w = args.walk();
+        for a in args.named_children(&mut w) {
+            if field(a, "key").is_some_and(|k| text(k, src) == "method") {
+                let value = field(a, "value").map(|v| text(v, src)).unwrap_or("");
+                out.extend(
+                    value
+                        .split(|c: char| !c.is_ascii_alphabetic())
+                        .filter(|w| HTTP_VERBS.contains(&w.to_ascii_lowercase().as_str()))
+                        .map(str::to_uppercase),
+                );
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("*".to_string());
+    }
+    out
+}
+
+/// C# attributes on a declaration: (name, first unnamed argument). The argument is
+/// `Some(None)` when there is one that is not a plain string.
+fn attributes(n: Node, src: &[u8]) -> Vec<(String, Option<Option<String>>)> {
+    let mut out = Vec::new();
+    let mut w = n.walk();
+    for list in n.named_children(&mut w).filter(|c| c.kind() == "attribute_list") {
+        let mut lw = list.walk();
+        for a in list.named_children(&mut lw).filter(|c| c.kind() == "attribute") {
+            let Some(name) = field(a, "name") else { continue };
+            let name = text(name, src).rsplit('.').next().unwrap_or("").trim_end_matches("Attribute").to_string();
+            let mut aw = a.walk();
+            let args = a.named_children(&mut aw).find(|c| c.kind() == "attribute_argument_list");
+            let first = args.and_then(|args| {
+                let mut w = args.walk();
+                args.named_children(&mut w)
+                    .find(|x| x.kind() == "attribute_argument" && field(*x, "name").is_none())
+                    .and_then(|x| x.named_child(0))
+                    .map(|v| str_lit(v, src))
+            });
+            out.push((name, first));
+        }
+    }
+    out
+}
+
+/// `receiver.Name(...)` in C#.
+fn member_call<'a, 's>(n: Node<'a>, src: &'s [u8]) -> Option<(Node<'a>, &'s str)> {
+    let callee = field(n, "function").filter(|f| f.kind() == "member_access_expression")?;
+    Some((field(callee, "expression")?, text(field(callee, "name")?, src)))
+}
+
+/// The expressions passed to a C# call.
+fn cs_args(n: Node) -> Vec<Node> {
+    let Some(args) = field(n, "arguments") else { return Vec::new() };
+    let mut w = args.walk();
+    args.named_children(&mut w)
+        .filter(|a| a.kind() == "argument")
+        .filter_map(|a| a.named_child(a.named_child_count().saturating_sub(1) as u32))
+        .collect()
+}
+
+/// (parent variable, prefix) of a `MapGroup("/x")` call, possibly followed by more calls.
+fn map_group(mut n: Node, src: &[u8]) -> Option<(Option<String>, String)> {
+    while n.kind() == "invocation_expression" {
+        let (receiver, name) = member_call(n, src)?;
+        if name == "MapGroup" {
+            let prefix = cs_args(n).first().and_then(|a| str_lit(*a, src))?;
+            let parent = (receiver.kind() == "identifier").then(|| text(receiver, src).to_string());
+            return Some((parent, prefix));
+        }
+        n = receiver;
+    }
+    None
 }
 
 /// Segment of a file-based route path: `[id]` -> `:id`, `[...slug]` -> `*`; groups and slots vanish.
@@ -2310,6 +2819,75 @@ fn app() -> Router {
         let go = b"package p\ntype S struct{}\nfunc (s *S) Run() { helper() }\nfunc helper() {}\n";
         let f = parse("a.go", Lang::Go, go).unwrap();
         assert_eq!(names(&f), vec!["S", "S.Run", "helper"]);
+    }
+
+    #[test]
+    fn java_and_csharp_shapes() {
+        let java = b"class A extends B { void run(int a) { if (a > 0) { go(); } for (var x : xs) { this.stop(); } Math.max(a, 1); new C<String>(); } void f(int a) {} void f() {} }";
+        let f = parse("A.java", Lang::Java, java).unwrap();
+        assert_eq!(names(&f), ["A", "A.run", "A.f", "A.f"]);
+        assert_eq!(f.supers, [("A".to_string(), "B".to_string())]);
+        let r = |n: &str| f.refs.iter().find(|r| r.name == n).unwrap();
+        assert!(r("go").call && r("go").self_recv && r("go").ctx[0].label == "(a > 0)");
+        assert!(r("stop").self_recv && r("stop").ctx[0].kind == CtxKind::Loop);
+        assert_eq!(r("max").qualifier.as_deref(), Some("Math"));
+        assert!(r("C").call && !r("C").member);
+        // Overloads cannot be paired up, so they carry no signature.
+        assert!(f.defs.iter().filter(|d| d.name == "f").all(|d| d.signature.is_none()));
+
+        let cs = b"namespace N.M { class A : B { int P { get; } void Run() { foreach (var x in xs) { Go<int>(); } a?.Stop(); base.Run(); var y = Limits.Max; } } }";
+        let f = parse("A.cs", Lang::CSharp, cs).unwrap();
+        assert_eq!(names(&f), ["A", "A.P", "A.Run"]);
+        let r = |n: &str| f.refs.iter().find(|r| r.name == n).unwrap();
+        assert!(r("Go").call && r("Go").self_recv && r("Go").ctx[0].label.starts_with("foreach"));
+        assert!(r("Stop").call && r("Stop").member && !r("Stop").self_recv);
+        assert!(r("Max").scoped && !r("Max").member);
+        assert!(!f.refs.iter().any(|r| r.name == "M"));
+    }
+
+    #[test]
+    fn spring_and_aspnet_routes() {
+        let java = r#"
+@RequestMapping(path = {"/a", "/b"})
+class C {
+    @GetMapping void all() {}
+    @PatchMapping("{id}") void patch() {}
+    @RequestMapping("/any") void any() {}
+    @GetMapping(Paths.X) void unknown() {}
+}
+"#;
+        assert_eq!(route_list("C.java", Lang::Java, java), ["GET /a", "GET /b", "PATCH /a/{id}", "PATCH /b/{id}", "* /a/any", "* /b/any"]);
+        let cs = r#"
+[Route("api/[controller]")]
+class UsersController {
+    [HttpGet] public void All() {}
+    [HttpDelete("{id}")] public void Drop() {}
+    [HttpPost, Route("[action]")] public void ImportAsync() {}
+    [HttpGet("/health")] public void Health() {}
+    [HttpGet(Routes.X)] public void Unknown() {}
+}
+class Startup {
+    void Map(WebApplication app) {
+        var api = app.MapGroup("/api");
+        var v1 = api.MapGroup("/v1");
+        v1.MapGet("/items", Items.List);
+        app.MapGroup("/g").MapPut("/x", Save);
+        app.MapGet("/inline", () => 1);
+    }
+}
+"#;
+        assert_eq!(
+            route_list("U.cs", Lang::CSharp, cs),
+            [
+                "GET /api/Users",
+                "DELETE /api/Users/{id}",
+                "POST /api/Users/Import",
+                "GET /health",
+                "GET /api/v1/items -> Items.List",
+                "PUT /g/x -> Save",
+                "GET /inline",
+            ]
+        );
     }
 
     #[test]

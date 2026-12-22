@@ -4,7 +4,7 @@ Runs prflow on a pull request and shows the interactive report inside VS Code.
 
 ## Use
 
-1. Open a repository whose `origin` remote is on GitHub.
+1. Open a repository whose `origin` remote is on GitHub or GitLab.
 2. Click the **PR Flow** icon in the activity bar. The sidebar groups pull requests into the one for your current branch, your own (in **Ready for review** and **Drafts** folders, each showing whether it is approved (green ✓), has changes requested (red ✕) or is waiting for review (yellow clock), and how its checks stand), those awaiting your review, and those you have already reviewed. The buttons at its top switch to all open pull requests, analyse the current branch's working tree, or refresh. The icon carries a count of the pull requests awaiting your review, checked every five minutes while the window is in use, and a pull request that has new commits since you last opened its report here is marked "new commits".
 3. Click a pull request. It is compared against the branch it wants to merge into.
 
@@ -14,7 +14,25 @@ The same action is on the status bar (bottom right), at the top right of an open
 
 **PR Flow: Show flow for the current branch** does the same for your working tree, uncommitted changes included.
 
-The first run asks you to sign in to GitHub through VS Code. The extension fetches the PR's two branches from `origin` before analysing. It never checks anything out or changes your working tree unless you ask it to switch to a pull request's branch (see below), which it confirms first and can undo.
+The first run asks you to sign in (see [Code hosts](#code-hosts)). The extension fetches the PR's two branches from `origin` before analysing. It never checks anything out or changes your working tree unless you ask it to switch to a pull request's branch (see below), which it confirms first and can undo.
+
+## Code hosts
+
+| | GitHub.com | GitHub Enterprise | GitLab |
+|---|---|---|---|
+| Sign in | VS Code's GitHub sign-in | VS Code's sign-in when `github-enterprise.uris` names one host, otherwise an access token (`repo` scope) | An access token (`api` scope) |
+| Comments, replies, reviews, resolving | Yes | Yes | Yes |
+| Viewed marks kept in step | Yes | Yes | No. GitLab keeps them in the browser, so ticks stay in VS Code |
+| Failing checks | With the lines they point at | With the lines they point at | Which jobs failed |
+| Comments while viewing one commit | Yes | Yes | No, choose all commits first |
+
+Access tokens are kept in your system's keychain by VS Code and sent only to the host they are for.
+
+A host is recognised by its name (`github.com`, `*.ghe.com`, or a name with `github` or `gitlab` in it). For any other, say what it runs in settings: `"prflow.hosts": { "git.yourcompany.com": "gitlab" }`.
+
+On GitLab a review is saved as draft comments, then your verdict is given, then the drafts are published together. If you already have unpublished drafts on the merge request, the extension asks you to deal with those first, because publishing would send them too. "Awaiting my review" lists merge requests where you are a reviewer.
+
+GitLab installed under a path (`https://example.com/gitlab/`), Bitbucket and Azure DevOps are not supported.
 
 ## Working through a report
 
@@ -22,15 +40,15 @@ The first run asks you to sign in to GitHub through VS Code. The extension fetch
 - **Keys:** `j` and `k` move through the symbols, `n` jumps to the next unreviewed one, `x` marks the current one, `b` goes back, `]` and `[` step between the changes in the open symbol.
 - **Large symbols** open at their first change. Unchanged stretches longer than a few lines fold into a row: click the count to open it all, **↓ 20** to continue after the change above, or **↑ 20** to go back from the change below. A symbol with several changes has a bar above its code to step between them.
 - **Back.** After following a name out of the code panel (a Calls or Called by link, or a name at the end of a line), **← name** in the code panel returns to where you were. Each symbol's code reopens scrolled where you left it.
-- **Open on GitHub** at the top opens the pull request in your browser.
-- **Open diff** in the code panel opens VS Code's side-by-side diff of that file, at that symbol.
+- **Open on GitHub** (or GitLab) at the top opens the pull request in your browser.
+- **Open diff** in the code panel opens VS Code's side-by-side diff of that file, at that symbol. On lines the pull request changed, press **+** there to comment: **Add to review** puts it with the ones in the report, **Post now** posts it. Open conversations show there too, with **Reply** and **Resolve**.
 - **Copy summary as Markdown** in the top bar puts the report on the clipboard, for a pull request description or comment.
 - **Hide reviewed** leaves only what you have not ticked, which after new commits is exactly what changed since your last look. Those symbols are also marked "changed since your review".
 - **Filter** by name or file with the box at the top (`/` jumps to it), and hide the unchanged context symbols.
 - **Comment** on lines the pull request changed: hover a line in the code panel and press **+**; Shift-click another **+** to cover several lines. A box opens under the line with three choices:
   - **Add to review** keeps the comment with your others. Nothing is posted yet, and it survives closing the report.
   - **Post now** posts that one comment straight away.
-  - **Suggest a change** puts the covered lines into a suggestion block, which the author can accept with one click on GitHub.
+  - **Suggest a change** puts the covered lines into a suggestion block, which the author can accept with one click.
 - **Your review**, near the top of the report, stays folded until a comment is waiting. It lists the comments waiting, each with **Edit** and **Remove**, and has **Submit comments**, **Approve** and **Request changes**. Submitting posts everything at once, as one review with one notification.
 - **Existing conversations** on the pull request appear under the lines they are about, with **Reply** and **Resolve conversation**. Resolved ones are folded, and symbols show how many are still open.
 - **Description and comments.** A fold near the top holds the pull request's description, its general comments and each reviewer's verdict, with a box to add a comment on the pull request as a whole. Markdown is shown as GitHub renders it (headings, tables, code, task lists, images, links), filtered again in the report so nothing in it can run or act for you. Line conversations under the code are rendered the same way. **Full window** on that fold opens the description and comments across the whole window, at a comfortable reading width, with the comment box still there.
@@ -42,9 +60,9 @@ The first run asks you to sign in to GitHub through VS Code. The extension fetch
 - **File history.** The code panel says how often the file changed in the year before the pull request, and by whom.
 - **New commits.** While a report is open the extension looks every 90 seconds for new commits on the pull request and offers to reload.
 - **Show in PR Flow.** Right-click in the editor to jump from a line to its symbol in the open report.
-- Nothing is posted when your copy of the code differs from the pull request on GitHub, because line numbers could then mean different lines there. You get the reason, and a link to GitHub.
+- Nothing is posted when your copy of the code differs from the pull request, because line numbers could then mean different lines there. You get the reason, and a link to the pull request.
 - **Commits** in the top bar shows one commit at a time against its parent. Links in that view are matched by name.
-- **Ticket.** An issue key in the branch name or the pull request title, such as `ABC-123`, is shown in the header as a link. Where it links to is worked out from, in order: the `prflow.ticketUrl` setting, the repository's GitHub autolinks, and a tracker link found in the pull request description or recent commit messages (remembered for next time). If none of those gives an answer the key is shown without a link.
+- **Ticket.** An issue key in the branch name or the pull request title, such as `ABC-123`, is shown in the header as a link. Where it links to is worked out from, in order: the `prflow.ticketUrl` setting, the repository's autolinks (GitHub only), and a tracker link found in the pull request description or recent commit messages (remembered for next time). If none of those gives an answer the key is shown without a link.
 - **Dependencies** can be drawn as the whole flow, around the selected symbol, or as one box per file. Clicking a file box shows that file's symbols and what touches them.
 - **Full window** beside a diagram's tabs opens it across the whole window. Drag or scroll to move around, pinch or Ctrl/⌘-scroll to zoom (or **−**, **+**, and **Fit** to see all of it). Selecting a box or arrow there closes it and shows the code.
 - **Fold a flow** by clicking its heading.
@@ -79,14 +97,15 @@ Open **View → Output** and choose **PR Flow** from the dropdown. Each step (li
 
 ## Requirements
 
-- `git` on the PATH, and a repository whose `origin` remote is on GitHub.com.
-- A GitHub sign-in in VS Code with access to that repository. The extension asks on first use.
+- `git` on the PATH, and a repository whose `origin` remote is on GitHub.com, GitHub Enterprise or GitLab.
+- A sign-in or access token for that host. The extension asks on first use.
 - The `prflow` binary. A `.vsix` built with `package.sh` (below) has one bundled, so nothing else needs installing. Otherwise install it with `cargo install --path .` in the repository root; the extension looks in `~/.cargo/bin`, then the PATH. `prflow.path` overrides all of these.
 
 ## Settings
 
 | Setting | Meaning |
 |---|---|
+| `prflow.hosts` | What a self-managed host runs, `github` or `gitlab`, when its name doesn't say |
 | `prflow.path` | Path to the prflow binary |
 | `prflow.hops` | Unchanged symbols allowed between two changed ones (default 1) |
 | `prflow.exactReferences` | Use the editor's language server for exact links when possible (default on) |
@@ -107,10 +126,10 @@ To make a `.vsix` that works on its own:
 This builds prflow for the machine you run it on, bundles it, and writes `prflow-<platform>-<version>.vsix`. Anyone on the same kind of machine (for example another Apple Silicon Mac) can install that one file and needs neither Rust nor a separate prflow install:
 
 ```sh
-code --install-extension prflow-darwin-arm64-0.14.0.vsix
+code --install-extension prflow-darwin-arm64-0.15.0.vsix
 ```
 
-Ready-made `.vsix` files for Apple Silicon and Intel Macs and for Linux are on the GitHub releases page.
+Ready-made `.vsix` files for Apple Silicon and Intel Macs, Linux and Windows are on the GitHub releases page.
 
 The macOS binaries are not notarised, so macOS may refuse to run the bundled binary. The error message gives the fix, which is to run this once:
 
@@ -122,13 +141,12 @@ A bundled binary takes priority over one in `~/.cargo/bin`. While developing prf
 
 ## Status
 
-PR Flow is a personal project in daily use: it reviews real pull requests on a TypeScript monorepo, on an Apple Silicon Mac. Ready-made builds cover Apple Silicon and Intel Macs and Linux; Windows is not built yet.
+PR Flow is a personal project in daily use: it reviews real pull requests on a TypeScript monorepo, on an Apple Silicon Mac. Ready-made builds cover Apple Silicon and Intel Macs, Linux and Windows; the Windows and ARM Linux ones have not been used by a person yet.
 
-The parts that write to GitHub for you (submitting reviews, replying to and resolving conversations, Viewed marks) have been checked mostly against a stand-in for GitHub, so treat them with a little care: if something looks off, the pull request on GitHub is the source of truth. Found a bug or have an idea? [Open an issue](https://github.com/NickSolante/prflow/issues). The [main README](https://github.com/NickSolante/prflow#status) has the full picture.
+The parts that write for you (submitting reviews, replying to and resolving conversations, Viewed marks) have been checked mostly against a stand-in for GitHub, and on GitLab and GitHub Enterprise only against one, so treat them with a little care: if something looks off, the pull request in the browser is the source of truth. Found a bug or have an idea? [Open an issue](https://github.com/NickSolante/prflow/issues). The [main README](https://github.com/NickSolante/prflow#status) has the full picture.
 
 Diagrams are drawn with Mermaid, which is bundled; see `THIRD-PARTY-NOTICES.md`.
 
 ## Limits
 
-- GitHub.com only; GitHub Enterprise hosts are not recognised.
 - Line links open the file from your checked-out branch. If that differs from the PR's branch, the line numbers can be off.

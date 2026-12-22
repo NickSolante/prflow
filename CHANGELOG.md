@@ -2,6 +2,19 @@
 
 Each release's notes on GitHub are its section here. Add a section for the new version before tagging it; the release fails without one.
 
+## 0.15.0
+
+- **GitLab and GitHub Enterprise.** The extension works with GitLab.com, self-managed GitLab, GHE.com and GitHub Enterprise Server as it does with GitHub.com: listing, reports, comments, replies, resolving and reviews. For a host whose name doesn't say what it runs, set `prflow.hosts`. The extension's README lists what differs. Posting to these has only been tested against stand-ins, so check your first review in the browser.
+- **Comment in VS Code's diff editor.** After **Open diff**, press **+** on a changed line. **Add to review** puts the comment with the others in the report; **Post now** posts it. Open conversations show there with **Reply** and **Resolve**.
+- **Less noise.** Symbols that were only reformatted are marked **formatting only** and can be hidden. Moved blocks say where they came from or went. Where a line was edited, the changed words are highlighted.
+- **Calls that were removed.** When a function no longer calls one it used to, and both still exist, the report says so and draws the lost call in red.
+- **Java and C#**, including Spring and ASP.NET Core routes, so a request in the frontend links to its handler.
+- **Windows (x64) and ARM Linux builds.**
+
+Fixed:
+
+- **Open diff** on a file the pull request added shows the pull request's version when you are on another branch.
+
 ## 0.14.0
 
 - **YAML files are read.** A change to a GitHub workflow, docker-compose file, Kubernetes manifest or other YAML config now names the key it is in, such as `jobs.test`, `services.api` or `Deployment/api.spec`. Before, it only showed line counts under Other files. A key that was removed is listed under Removed symbols with its old lines. Lockfiles (`pnpm-lock.yaml`) still go under Other files.

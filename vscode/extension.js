@@ -1,15 +1,20 @@
 // PR Flow: run prflow for a pull request and show the interactive report in a panel.
 const vscode = require('vscode');
 const cp = require('child_process');
-const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { createHosts, parseRemote, hostKind } = require('./hosts');
+const { DiffComments } = require('./diffComments');
 
 let extensionUri = null;
 /** Open report panels, most recently used last. */
 const reports = [];
 let workspaceState = null;
+/** Access tokens you typed in, kept in the system's keychain by VS Code. */
+let secrets = null;
+/** Comments in VS Code's own diff editor. */
+let diffComments = null;
 let log = null;
 
 /** Time a step and write it to the "PR Flow" output channel. */
@@ -37,11 +42,40 @@ function run(cmd, args, cwd, onStderr) {
   });
 }
 
-/** owner/repo from a GitHub remote URL (ssh or https), or null. */
-function parseRemote(url) {
-  const m = /github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(String(url).trim());
-  return m ? { owner: m[1], repo: m[2] } : null;
+// ---- Signing in. GitHub uses VS Code's own sign-in where it can; anything else uses an access token per host.
+/** Hosts set up for VS Code's GitHub Enterprise sign-in. */
+function enterpriseHosts() {
+  const config = vscode.workspace.getConfiguration('github-enterprise');
+  const uris = config.get('uris') || [config.get('uri')];
+  return (Array.isArray(uris) ? uris : []).map(u => { try { return new URL(u).host.toLowerCase(); } catch { return ''; } }).filter(Boolean);
 }
+const tokenKey = at => `prflow.token.${at.host}`;
+/** The access token for one host, or '' when signed out. Asks for it when `interactive`. */
+async function hostToken(at, interactive) {
+  const enterprise = enterpriseHosts();
+  // With several Enterprise hosts VS Code does not say which one a session is for, so those use a token each.
+  const provider = at.kind !== 'github' ? '' : at.host === 'github.com' ? 'github' : enterprise.length === 1 && enterprise[0] === at.host ? 'github-enterprise' : '';
+  if (provider) {
+    const session = await vscode.authentication.getSession(provider, ['repo'], interactive ? { createIfNone: true } : { silent: true });
+    return session ? session.accessToken : '';
+  }
+  const saved = secrets && await secrets.get(tokenKey(at));
+  if (saved || !interactive) return saved || '';
+  const page = at.kind === 'gitlab' ? `https://${at.host}/-/user_settings/personal_access_tokens` : `https://${at.host}/settings/tokens`;
+  const typed = await vscode.window.showInputBox({
+    title: `PR Flow: sign in to ${at.host}`, password: true, ignoreFocusOut: true,
+    prompt: `Paste an access token with the "${at.kind === 'gitlab' ? 'api' : 'repo'}" scope. Make one at ${page}. It is kept in your system's keychain and sent only to ${at.host}.`,
+  });
+  const token = (typed || '').trim();
+  if (token && secrets) await secrets.store(tokenKey(at), token);
+  if (token && prList) prList.refresh();
+  return token;
+}
+const hostFor = createHosts({
+  token: hostToken,
+  refused: async at => { if (secrets) await secrets.delete(tokenKey(at)); },
+  log: line => { if (log) log.appendLine(line); },
+});
 
 function expandHome(p) {
   return p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p;
@@ -73,53 +107,37 @@ async function repoRoot() {
   const active = vscode.window.activeTextEditor && vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri);
   const folder = active || (vscode.workspace.workspaceFolders || [])[0];
   if (!folder) throw new Error('Open a folder that is a git repository first.');
-  return (await run('git', ['rev-parse', '--show-toplevel'], folder.uri.fsPath)).trim();
+  // Written the way VS Code writes paths: on Windows git answers C:/repo where the editor says c:\repo.
+  return vscode.Uri.file((await run('git', ['rev-parse', '--show-toplevel'], folder.uri.fsPath)).trim()).fsPath;
 }
 
-async function githubRepo(root) {
-  const url = await run('git', ['remote', 'get-url', 'origin'], root);
+/** The code host the origin remote is on: { kind, host, owner, repo }. */
+async function hostedRepo(root) {
+  const url = (await run('git', ['remote', 'get-url', 'origin'], root)).trim();
   const parsed = parseRemote(url);
-  if (!parsed) throw new Error(`The origin remote (${url.trim()}) is not a GitHub repository.`);
-  return parsed;
+  if (!parsed) throw new Error(`The origin remote (${url.replace(/\/\/[^@/]*@/, '//')}) is not a repository on a code host.`);
+  const kind = hostKind(parsed.host, vscode.workspace.getConfiguration('prflow').get('hosts', {}), enterpriseHosts());
+  if (!kind) throw new Error(`PR Flow does not know whether ${parsed.host} runs GitHub or GitLab. Say so in the "prflow.hosts" setting, for example { "${parsed.host}": "gitlab" }.`);
+  return { kind, ...parsed };
 }
 
-const PR_QUERY = `query($q: String!) {
-  search(query: $q, type: ISSUE, first: 50) {
-    nodes { ... on PullRequest {
-      number title url isDraft baseRefName headRefName baseRefOid headRefOid body
-      author { login }
-      headRepository { nameWithOwner }
-      reviewDecision
-      latestReviews(first: 20) { nodes { state author { login } } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-    } }
-  }
-}`;
-
-/** `filter` is extra GitHub search syntax, e.g. "review-requested:@me". Null when not signed in and not interactive. */
-async function fetchPrs(owner, repo, filter, interactive = true) {
-  const session = await vscode.authentication.getSession('github', ['repo'], interactive ? { createIfNone: true } : { silent: true });
-  if (!session) return null;
-  const q = `repo:${owner}/${repo} is:pr is:open sort:updated-desc ${filter}`.trim();
-  const res = await fetch('https://api.github.com/graphql', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${session.accessToken}`, 'Content-Type': 'application/json', 'User-Agent': 'prflow-vscode' },
-    body: JSON.stringify({ query: PR_QUERY, variables: { q } }),
-  });
-  if (!res.ok) throw new Error(`GitHub returned ${res.status} ${res.statusText}`);
-  const body = await res.json();
-  if (body.errors && body.errors.length) throw new Error(body.errors[0].message);
-  return body.data.search.nodes.filter(n => n && n.number);
+/** Open pull requests: `which` is 'review', 'mine', 'reviewed', 'all' or { branch }. Null when not signed in and not interactive. */
+async function fetchPrs(at, which, interactive = true) {
+  const prs = await hostFor(at).list(at, which, interactive);
+  return prs && prs.map(pr => ({ ...pr, at }));
 }
+/** How a pull request is written on its host: #12, or !12 on GitLab. */
+const prName = pr => `${hostFor(pr).mark}${pr.number}`;
 
-async function pickPr(owner, repo) {
+async function pickPr(at) {
   let onlyMine = true;
   for (;;) {
     const prs = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: 'PR Flow: loading pull requests' },
-      () => fetchPrs(owner, repo, onlyMine ? 'review-requested:@me' : ''));
+      () => fetchPrs(at, onlyMine ? 'review' : 'all'));
+    if (!prs) return null;
     const items = prs.map(pr => ({
-      label: `#${pr.number} ${pr.title}`,
+      label: `${prName(pr)} ${pr.title}`,
       description: `${pr.headRefName} → ${pr.baseRefName}`,
       detail: `${pr.author ? pr.author.login : 'unknown'}${pr.isDraft ? ' · draft' : ''}`,
       pr,
@@ -374,6 +392,7 @@ async function reviewCheckout(root, review) {
   const lockChanged = !(await gitSucceeds(root, ['diff', '--quiet', 'HEAD', review.ref, '--', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock']));
 
   const label = detached ? from.slice(0, 10) : from;
+  const name = review.name || `#${review.number}`;
   // A branch of this repository is checked out by name, so you can run, commit and push on it.
   // A fork's has no branch here, so its commit is checked out without one.
   const branch = review.branch || '';
@@ -389,19 +408,19 @@ async function reviewCheckout(root, review) {
     } else how = `Your branch ${branch} is checked out as it is: it has commits the pull request does not, so the report shows your copy.`;
   }
   const detail = [
-    changes ? `Your ${changes} changed file${changes === 1 ? '' : 's'} will be stashed as "prflow: before reviewing #${review.number}" and restored when you return.` : 'You have no uncommitted changes, so nothing is stashed.',
+    changes ? `Your ${changes} changed file${changes === 1 ? '' : 's'} will be stashed as "prflow: before reviewing ${name}" and restored when you return.` : 'You have no uncommitted changes, so nothing is stashed.',
     `${how} Use "Return to ${label}" in the report to go back.`,
     lockChanged ? 'This pull request changes the lockfile. Links may be off until you install dependencies.' : '',
   ].filter(Boolean).join('\n\n');
-  const answer = await vscode.window.showWarningMessage(`Switch to ${branch || `pull request #${review.number}`} for exact links?`, { modal: true, detail }, 'Switch');
+  const answer = await vscode.window.showWarningMessage(`Switch to ${branch || `pull request ${name}`} for exact links?`, { modal: true, detail }, 'Switch');
   if (answer !== 'Switch') return null;
 
   let stash = '';
   if (changes) {
-    await run('git', ['stash', 'push', '-m', `prflow: before reviewing #${review.number} (was on ${label})`], root);
+    await run('git', ['stash', 'push', '-m', `prflow: before reviewing ${name} (was on ${label})`], root);
     stash = (await run('git', ['rev-parse', 'stash@{0}'], root)).trim();
   }
-  const undo = { from, label, stash, number: review.number, to: branch };
+  const undo = { from, label, stash, number: review.number, name, to: branch };
   // Record it before switching, so it survives a crash or a closed window.
   await workspaceState.update(RETURN_KEY, undo);
   try {
@@ -415,9 +434,9 @@ async function reviewCheckout(root, review) {
   } catch (e) {
     if (stash) await gitSucceeds(root, ['stash', 'pop', '--quiet']);
     await workspaceState.update(RETURN_KEY, undefined);
-    throw new Error(`Could not check out #${review.number}; nothing was changed. ${e.message}`);
+    throw new Error(`Could not check out ${name}; nothing was changed. ${e.message}`);
   }
-  if (log) log.appendLine(`checked out ${branch || `#${review.number}`} for review; was on ${label}${stash ? `, changes stashed as ${stash.slice(0, 10)}` : ''}`);
+  if (log) log.appendLine(`checked out ${branch || `${name}`} for review; was on ${label}${stash ? `, changes stashed as ${stash.slice(0, 10)}` : ''}`);
   return undo;
 }
 
@@ -436,205 +455,44 @@ async function reviewReturn(root, undo) {
     try {
       await run('git', ['stash', 'pop', '--quiet', `stash@{${index}}`], root);
     } catch (e) {
-      throw new Error(`Back on ${undo.label}, but your stashed changes did not apply cleanly. They are still in "git stash list" as "prflow: before reviewing #${undo.number}". ${e.message}`);
+      throw new Error(`Back on ${undo.label}, but your stashed changes did not apply cleanly. They are still in "git stash list" as "prflow: before reviewing ${undo.name || `#${undo.number}`}". ${e.message}`);
     }
   }
   if (log) log.appendLine(`returned to ${undo.label}${undo.stash ? ' and restored the stash' : ''}`);
 }
 
-async function githubToken(interactive) {
-  const session = await vscode.authentication.getSession('github', ['repo'], interactive ? { createIfNone: true } : { silent: true });
-  return session ? session.accessToken : '';
-}
-
-/** Call GitHub's REST API. Returns { ok, data, error } and never throws for an HTTP error. */
-async function githubRest(method, route, body) {
-  const res = await fetch(`https://api.github.com${route}`, {
-    method,
-    headers: { Authorization: `Bearer ${await githubToken(true)}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'prflow-vscode' },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
-  const error = res.ok ? '' : (data.errors && data.errors[0] && (data.errors[0].message || data.errors[0])) || data.message || `${res.status} ${res.statusText}`;
-  return { ok: res.ok, data, error: typeof error === 'string' ? error : JSON.stringify(error) };
-}
-
-/** Call GitHub's GraphQL API. Null when not signed in and not `interactive`; throws on an error. */
-async function githubGraphql(query, variables, interactive = false) {
-  const token = await githubToken(interactive);
-  if (!token) return null;
-  const res = await fetch('https://api.github.com/graphql', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'User-Agent': 'prflow-vscode' },
-    body: JSON.stringify({ query, variables }),
-  });
-  if (!res.ok) throw new Error(`GitHub returned ${res.status} ${res.statusText}`);
-  const body = await res.json();
-  if (body.errors && body.errors.length) throw new Error(body.errors[0].message);
-  return body.data;
-}
-
-const DETAILS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-    id title body bodyHTML createdAt author { login } headRefOid reviewDecision changedFiles
-    viewerLatestReview { submittedAt state commit { oid } }
-    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-    files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
-    comments(last: 40) { nodes { body bodyHTML createdAt url author { login } } }
-    reviews(last: 40) { nodes { body bodyHTML state submittedAt url author { login } } }
-    reviewThreads(first: 100) { nodes {
-      id isResolved isOutdated viewerCanResolve viewerCanUnresolve path line startLine
-      comments(first: 30) { nodes { databaseId body bodyHTML createdAt url author { login } } }
-    } }
-  } }
-}`;
-const FILES_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-    files(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
-  } }
-}`;
-// Asked apart from the details, so a failure here hides only these and not the whole state.
-const CI_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-    closingIssuesReferences(first: 5) { nodes { number title url state } }
-    commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 50) { nodes {
-      ... on CheckRun { name conclusion detailsUrl annotations(first: 30) { nodes { path title message annotationLevel location { start { line } end { line } } } } }
-      ... on StatusContext { context state targetUrl }
-    } } } } } }
-  } }
-}`;
-const FAILED = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED', 'ERROR'];
-/** Failing checks, the problems they point at in the code, and the issues the pull request closes. */
-async function prChecks(pr) {
-  const data = await githubGraphql(CI_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number });
-  const p = data && data.repository && data.repository.pullRequest;
-  if (!p) return null;
-  const nodes = c => (c && c.nodes ? c.nodes.filter(Boolean) : []);
-  const last = nodes(p.commits)[0], rollup = last && last.commit.statusCheckRollup;
-  const runs = nodes(rollup && rollup.contexts);
-  const problems = new Map();
-  for (const r of runs) for (const a of nodes(r.annotations)) {
-    // Job-level notes (exit codes, runner capacity) are filed under ".github" and say nothing about the code.
-    if (a.path === '.github' || a.annotationLevel === 'NOTICE' || !a.location) continue;
-    const line = a.location.start.line, key = `${a.path}:${line}:${a.message}`;
-    // A test matrix reports the same problem once per job.
-    const seen = problems.get(key);
-    if (seen) { if (!seen.checks.includes(r.name)) seen.checks.push(r.name); continue; }
-    problems.set(key, { path: a.path, line, level: a.annotationLevel === 'FAILURE' ? 'error' : 'warning', title: a.title || '', message: a.message || '', checks: [r.name], url: r.detailsUrl || '' });
-  }
-  return {
-    failing: runs.filter(r => FAILED.includes(r.conclusion || r.state)).map(r => ({ name: r.name || r.context, url: r.detailsUrl || r.targetUrl || '' })),
-    problems: [...problems.values()],
-    issues: nodes(p.closingIssuesReferences).map(i => ({ number: i.number, title: i.title || '', url: i.url, state: i.state || '' })),
-  };
-}
-/** Paths of the pull request's files you have marked Viewed on GitHub, or null when they cannot all be read. */
-async function viewedFiles(pr) {
-  const out = [];
-  let after = null;
-  for (let page = 0; page < 10; page++) {
-    const data = await githubGraphql(FILES_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, after });
-    const files = data && data.repository && data.repository.pullRequest && data.repository.pullRequest.files;
-    if (!files) return null;
-    out.push(...files.nodes.filter(f => f && f.viewerViewedState === 'VIEWED').map(f => f.path));
-    if (!files.pageInfo.hasNextPage) return out;
-    after = files.pageInfo.endCursor;
-  }
-  return null;
-}
-
-const HEAD_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid } }
-}`;
-
-/** The commit the pull request points at on GitHub right now, or '' when it cannot be read. */
-async function prHead(pr) {
-  const data = await githubGraphql(HEAD_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number });
-  const p = data && data.repository && data.repository.pullRequest;
-  return p ? p.headRefOid : '';
-}
-
-/**
- * Live state of a pull request: its head commit, checks, review decision, description,
- * conversations, your last review, and which files you have marked viewed.
- */
-async function prDetails(pr) {
-  const vars = { owner: pr.owner, repo: pr.repo, number: pr.number };
-  const [data, ci] = await Promise.all([githubGraphql(DETAILS_QUERY, vars), prChecks(pr).catch(e => {
-    if (log) log.appendLine(`checks: ${e.message || e}`);
-    return null;
-  })]);
-  const p = data && data.repository && data.repository.pullRequest;
-  if (!p) return null;
-  const login = a => (a ? a.login : 'unknown');
-  const nodes = c => (c && c.nodes ? c.nodes.filter(Boolean) : []);
-  const last = nodes(p.commits)[0];
-  // Which files are marked viewed. A big pull request lists its files a page at a time.
-  const files = nodes(p.files);
-  let page = p.files && p.files.pageInfo, filesComplete = true;
-  for (let i = 0; page && page.hasNextPage; i++) {
-    if (i === 9) { filesComplete = false; break; }
-    const more = await githubGraphql(FILES_QUERY, { ...vars, after: page.endCursor });
-    const next = more && more.repository && more.repository.pullRequest && more.repository.pullRequest.files;
-    if (!next) { filesComplete = false; break; }
-    files.push(...nodes(next));
-    page = next.pageInfo;
-  }
-  const discussion = [
-    ...nodes(p.comments).map(c => ({ author: login(c.author), at: c.createdAt, body: c.body || '', html: c.bodyHTML || '', url: c.url })),
-    // A review shows here for its verdict or its overall comment; its line comments are threads.
-    ...nodes(p.reviews).filter(r => r.state !== 'PENDING' && (r.body || r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED'))
-      .map(r => ({ author: login(r.author), at: r.submittedAt, body: r.body || '', html: r.bodyHTML || '', url: r.url, state: r.state })),
-  ].sort((x, y) => String(x.at).localeCompare(String(y.at)));
-  const mine = p.viewerLatestReview;
-  return {
-    id: p.id,
-    headOid: p.headRefOid,
-    decision: p.reviewDecision || '',
-    checks: (last && last.commit.statusCheckRollup && last.commit.statusCheckRollup.state) || '',
-    ci,
-    description: { title: p.title || '', author: login(p.author), at: p.createdAt || '', body: p.body || '', html: p.bodyHTML || '' },
-    discussion,
-    lastReview: mine && mine.state !== 'PENDING' && mine.commit ? { oid: mine.commit.oid, at: mine.submittedAt || '', state: mine.state } : null,
-    viewed: files.filter(f => f.viewerViewedState === 'VIEWED').map(f => f.path),
-    filesTotal: p.changedFiles || files.length,
-    filesComplete,
-    threads: nodes(p.reviewThreads).filter(t => t.line && nodes(t.comments).length).map(t => ({
-      id: t.id, path: t.path, line: t.line, startLine: t.startLine || 0, resolved: t.isResolved, outdated: t.isOutdated,
-      canResolve: !!t.viewerCanResolve, canUnresolve: !!t.viewerCanUnresolve,
-      url: t.comments.nodes[0].url, replyTo: t.comments.nodes[0].databaseId,
-      comments: nodes(t.comments).map(c => ({ author: login(c.author), at: c.createdAt, body: c.body, html: c.bodyHTML || '' })),
-    })),
-  };
-}
+/** The commit the pull request points at on its host right now, or '' when it cannot be read. */
+const prHead = pr => hostFor(pr).head(pr);
+/** Live state of a pull request: see `details` in hosts.js. */
+const prDetails = pr => hostFor(pr).details(pr);
 
 /** Resolve or reopen a conversation. */
-async function resolveThread(threadId, resolved) {
-  const name = resolved ? 'resolveReviewThread' : 'unresolveReviewThread';
+async function resolveThread(pr, threadId, resolved) {
   try {
-    await githubGraphql(`mutation($id: ID!) { ${name}(input: { threadId: $id }) { thread { isResolved } } }`, { id: String(threadId) }, true);
+    await hostFor(pr).resolve(pr, threadId, resolved);
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: `Not changed: GitHub did not accept it (${e.message || e}).` };
+    return { ok: false, error: `Not changed: ${hostFor(pr).name} did not accept it (${e.message || e}).` };
   }
 }
 
-/** Tick or untick GitHub's "Viewed" box for one file of the pull request. */
-async function setViewed(prId, file, viewed) {
-  const name = viewed ? 'markFileAsViewed' : 'unmarkFileAsViewed';
+/** Tick or untick the host's "Viewed" box for one file of the pull request. */
+async function setViewed(pr, prId, file, viewed) {
   try {
-    await githubGraphql(`mutation($id: ID!, $path: String!) { ${name}(input: { pullRequestId: $id, path: $path }) { clientMutationId } }`, { id: prId, path: file }, true);
+    await hostFor(pr).setViewed(pr, prId, file, viewed);
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: `Viewed was not updated on GitHub (${e.message || e}).` };
+    return { ok: false, error: `Viewed was not updated on ${hostFor(pr).name} (${e.message || e}).` };
   }
 }
+
+/** Turn a host's answer into what the report shows. */
+const outcome = (pr, res, not, url) => (res.ok ? { ok: true, url: res.url || url } : { ok: false, url, error: `${not}: ${hostFor(pr).name} did not accept it (${res.error}).` });
 
 /** Comment on the pull request as a whole. */
 async function issueComment(pr, body) {
   if (!body || !body.trim()) return { ok: false, error: 'Write something first.' };
-  const res = await githubRest('POST', `/repos/${pr.owner}/${pr.repo}/issues/${pr.number}/comments`, { body: body.trim() });
-  return res.ok ? { ok: true, url: res.data.html_url } : { ok: false, error: `Not posted: GitHub did not accept it (${res.error}).` };
+  return outcome(pr, await hostFor(pr).discuss(pr, body.trim()), 'Not posted', pr.url);
 }
 
 // ---- Tests to run.
@@ -735,14 +593,9 @@ async function runTests(root, files, notCheckedOut) {
   if (skipped.length) vscode.window.showInformationMessage(`PR Flow: no test runner found for ${skipped.length === 1 ? skipped[0] : `${skipped.length} of the files`}, so ${skipped.length === 1 ? 'it was' : 'they were'} left out.`);
 }
 
-/** GitHub's "Files changed" page at one line: a file is anchored by the SHA-256 of its path. */
-function lineOnGitHub(pr, file, line) {
-  return `${pr.url}/files#diff-${crypto.createHash('sha256').update(file).digest('hex')}R${line}`;
-}
-
 /**
- * Why a line number here might not be the same line on GitHub, or '' when it is.
- * Line numbers only mean the same thing if the code analysed is the code GitHub has.
+ * Why a line number here might not be the same line on the host, or '' when it is.
+ * Line numbers only mean the same thing if the code analysed is the code the host has.
  */
 async function copyDiffers(root, pr, commit, head) {
   if (commit) return '';
@@ -752,32 +605,42 @@ async function copyDiffers(root, pr, commit, head) {
   } catch { /* treated as a mismatch */ }
   const dirty = !head && (await trackedChanges(root)) > 0;
   return localSha !== pr.headOid || dirty
-    ? 'your copy of this branch differs from the pull request on GitHub, so line numbers may point somewhere else there. Pull or push so they match, or comment on GitHub.'
+    ? 'your copy of this branch differs from the pull request, so line numbers may point somewhere else there. Pull or push so they match, or comment in the browser.'
     : '';
 }
 
-const lineComment = c => ({
-  path: c.file, line: c.line, side: 'RIGHT', body: String(c.body || '').trim(),
-  // A comment on several lines names the first one too.
-  ...(c.startLine && c.startLine < c.line ? { start_line: c.startLine, start_side: 'RIGHT' } : {}),
-});
+/** Files renamed since `from`: new path -> old path. */
+async function renames(root, from, head) {
+  const parts = (await run('git', ['diff', '--name-status', '-M', '--diff-filter=R', '-z', from, head || 'HEAD'], root)).split('\0');
+  const was = new Map();
+  for (let i = 0; i + 2 < parts.length; i += 3) was.set(parts[i + 2], parts[i + 1]);
+  return was;
+}
+
+/** Comments as a host wants them. A renamed file is also named as it was. */
+async function lineComments(root, base, head, list) {
+  let was = new Map();
+  try {
+    was = await renames(root, (await run('git', ['merge-base', base, head || 'HEAD'], root)).trim(), head);
+  } catch { /* no renames known; the file is named as it is now */ }
+  return list.map(c => ({ file: c.file, line: c.line, startLine: c.startLine || 0, body: String(c.body || '').trim(), oldPath: was.get(c.file) || c.file }));
+}
 
 /**
  * Post a comment on one line (or a run of lines) of the pull request, as a single review comment
  * that is visible straight away. Returns { ok, url } or { ok: false, error, url }.
  */
-async function commentOnLine(root, pr, commit, head, file, line, body, startLine) {
-  const url = lineOnGitHub(pr, file, line);
+async function commentOnLine(root, pr, commit, head, file, line, body, startLine, base = 'HEAD') {
+  const url = hostFor(pr).lineUrl(pr, file, line);
   if (!body || !body.trim()) return { ok: false, error: 'Write something first.', url };
   const differs = await copyDiffers(root, pr, commit, head);
   if (differs) return { ok: false, url, error: `Not posted: ${differs}` };
-  const res = await githubRest('POST', `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/comments`,
-    { commit_id: commit || pr.headOid, ...lineComment({ file, line, startLine, body }) });
-  return res.ok ? { ok: true, url: res.data.html_url || url } : { ok: false, url, error: `Not posted: GitHub did not accept it (${res.error}).` };
+  const [c] = await lineComments(root, base, head, [{ file, line, startLine, body }]);
+  return outcome(pr, await hostFor(pr).comment(pr, commit, c), 'Not posted', url);
 }
 
 /** Submit a review: the waiting line comments, an optional overall comment, and a verdict. */
-async function submitReview(root, pr, commit, head, event, body, comments) {
+async function submitReview(root, pr, commit, head, event, body, comments, base = 'HEAD') {
   const list = (Array.isArray(comments) ? comments : []).filter(c => c && c.file && c.line && String(c.body || '').trim());
   if (!['COMMENT', 'APPROVE', 'REQUEST_CHANGES'].includes(event)) return { ok: false, error: 'Unknown kind of review.' };
   if (event === 'REQUEST_CHANGES' && !body) return { ok: false, error: 'Say what needs changing in the overall comment first.' };
@@ -786,15 +649,13 @@ async function submitReview(root, pr, commit, head, event, body, comments) {
     const differs = await copyDiffers(root, pr, commit, head);
     if (differs) return { ok: false, url: pr.url, error: `Not submitted: ${differs}` };
   }
-  const res = await githubRest('POST', `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/reviews`,
-    { commit_id: commit || pr.headOid, event, body: body || '', comments: list.map(lineComment) });
-  return res.ok ? { ok: true, url: res.data.html_url || pr.url } : { ok: false, url: pr.url, error: `Not submitted: GitHub did not accept it (${res.error}).` };
+  const res = await hostFor(pr).review(pr, commit, event, body || '', await lineComments(root, base, head, list));
+  return outcome(pr, res, 'Not submitted', pr.url);
 }
 
 async function replyToThread(pr, commentId, body) {
   if (!body || !body.trim()) return { ok: false, error: 'Write something first.' };
-  const res = await githubRest('POST', `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/comments/${Number(commentId)}/replies`, { body: body.trim() });
-  return res.ok ? { ok: true, url: res.data.html_url } : { ok: false, error: `Not posted: GitHub did not accept it (${res.error}).` };
+  return outcome(pr, await hostFor(pr).reply(pr, commentId, body.trim()), 'Not posted', pr.url);
 }
 
 /** First issue key in some text: capital letters, a dash, digits (ABC-123). Same rule as prflow uses. */
@@ -805,7 +666,7 @@ function ticketKey(text) {
 
 /**
  * Work out where a ticket key links to, without being told: the setting if there is one,
- * the repository's GitHub autolinks, a tracker link in the pull request description or recent
+ * the repository's autolinks (GitHub), a tracker link in the pull request description or recent
  * commit messages, or what was found last time. Returns a URL or template for --ticket-url.
  */
 async function ticketLink(root, repo, key, texts) {
@@ -814,13 +675,8 @@ async function ticketLink(root, repo, key, texts) {
   const prefix = key.slice(0, key.lastIndexOf('-') + 1), num = key.slice(prefix.length);
   if (repo) {
     try {
-      const session = await vscode.authentication.getSession('github', ['repo'], { silent: true });
-      const res = session && await fetch(`https://api.github.com/repos/${repo.owner}/${repo.repo}/autolinks`, {
-        headers: { Authorization: `Bearer ${session.accessToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'prflow-vscode' },
-      });
-      const links = res && res.ok ? await res.json() : [];
-      const hit = Array.isArray(links) && links.find(l => l.key_prefix === prefix);
-      if (hit) return hit.url_template.replace('<num>', num);
+      const template = await hostFor(repo).ticketTemplate(repo, prefix);
+      if (template) return template.replace('<num>', num);
     } catch { /* not allowed to read autolinks, or offline */ }
   }
   let log = '';
@@ -838,7 +694,7 @@ async function ticketLink(root, repo, key, texts) {
 }
 
 /** Open VS Code's own side-by-side diff of one file: as it was at the merge base, against the analysed version. */
-async function openDiff(root, base, head, file, line, exact = false) {
+async function openDiff(root, base, head, file, line, exact = false, onDiff = async () => {}) {
   const full = path.resolve(root, file);
   if (!full.startsWith(root + path.sep)) return;
   const uri = vscode.Uri.file(full);
@@ -849,7 +705,10 @@ async function openDiff(root, base, head, file, line, exact = false) {
   const at = new vscode.Range(Math.max(0, line - 1), 0, Math.max(0, line - 1), 0);
   if (!api || !existed) {
     // No earlier version to compare with (a new file), or the Git extension is off: show the file.
-    if (fs.existsSync(full)) await vscode.window.showTextDocument(uri, { viewColumn: vscode.ViewColumn.Beside, selection: at });
+    const shown = api && head ? api.toGitUri(uri, head) : uri;
+    if (shown === uri && !fs.existsSync(full)) return;
+    if (shown !== uri || !head) await onDiff(shown, mergeBase);
+    await vscode.window.showTextDocument(shown, { viewColumn: vscode.ViewColumn.Beside, selection: at });
     return;
   }
   // A deleted file has nothing to compare with: show it as it was.
@@ -859,8 +718,17 @@ async function openDiff(root, base, head, file, line, exact = false) {
     return;
   }
   const right = head ? api.toGitUri(uri, head) : uri;
+  await onDiff(right, mergeBase);
   await vscode.commands.executeCommand('vscode.diff', api.toGitUri(uri, mergeBase), right,
     `${path.basename(file)} (${/^[0-9a-f]{40}$/.test(base) ? base.slice(0, 8) : base} to ${head || 'working tree'})`, { viewColumn: vscode.ViewColumn.Beside, selection: at });
+}
+
+/** Line ranges of a file the change added or modified, as [first, last], counted from 1. */
+async function changedRanges(root, from, head, file) {
+  // Both names of a renamed file, or git would call every line of it new.
+  const old = (await renames(root, from, head)).get(file);
+  const out = await run('git', ['diff', '-U0', '-M', '--no-color', '--no-ext-diff', from, ...(head ? [head] : []), '--', file, ...(old ? [old] : [])], root);
+  return [...out.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)].map(m => [Number(m[1]), Number(m[1]) + Number(m[2] || 1) - 1]).filter(([a, b]) => b >= a);
 }
 
 /**
@@ -880,25 +748,25 @@ async function showReport(view) {
   if (saved && view.pr && saved.number === view.pr.number) undo = saved;
   const reviewKey = `prflow.reviewed.${view.key || title}`;
   const pendingKey = `prflow.pending.${view.key || title}`;
-  // Latest state of the pull request on GitHub, and whether only the changes since your review are shown.
+  // Latest state of the pull request on its host, and whether only the changes since your review are shown.
   let details = null, since = false, sinceExact = false;
   // Ticks for one commit, or for the changes since a review, are kept apart from those for the whole change.
   const ticksKey = () => (commit ? `${reviewKey}@${commit}` : since && details && details.lastReview ? `${reviewKey}@since-${details.lastReview.oid}` : reviewKey);
-  // Only the whole pull request against its own target matches what GitHub's Viewed boxes are about.
+  // Only the whole pull request against its own target matches what the host's Viewed boxes are about.
   const wholePr = () => !commit && !since && base === defaultBase;
   /** The commit you last reviewed, fetched if need be. `exact` when the branch was rewritten since. */
   const reviewedCommit = async () => {
     const oid = details.lastReview.oid;
     const present = () => gitSucceeds(root, ['cat-file', '-e', `${oid}^{commit}`]);
     if (!(await present())) await run('git', ['fetch', '--quiet', 'origin', oid], root).catch(() => {});
-    if (!(await present())) throw new Error('The commit you reviewed can no longer be fetched from GitHub, most likely because the branch was force-pushed, so the changes since then cannot be shown.');
+    if (!(await present())) throw new Error('The commit you reviewed can no longer be fetched, most likely because the branch was force-pushed, so the changes since then cannot be shown.');
     return { oid, exact: !(await gitSucceeds(root, ['merge-base', '--is-ancestor', oid, head || 'HEAD'])) };
   };
   // Where the ticket key in the branch name or title links to.
   const ticket = { hint: view.ticketHint || '', url: '' };
   try {
     const key = ticketKey(view.branch) || ticketKey(view.ticketHint);
-    ticket.url = await ticketLink(root, view.pr, key, [view.prBody || '']);
+    ticket.url = await ticketLink(root, view.pr && view.pr.at, key, [view.prBody || '']);
   } catch { /* the key is still shown, without a link */ }
   // Commits of the change, oldest first, for stepping through it one at a time.
   let commit = '';
@@ -964,7 +832,7 @@ async function showReport(view) {
     const seq = ++renders;
     waiting = null;
     viewState = null;
-    // The pull request's state on GitHub is fetched while prflow runs.
+    // The pull request's state on its host is fetched while prflow runs.
     const state = view.pr
       ? timed('pull request state', () => prDetails(view.pr)).catch(e => {
         // Show the report without checks, conversations and the rest.
@@ -977,7 +845,7 @@ async function showReport(view) {
       details = await state;
       if (!(details && details.lastReview)) since = false;
     }
-    // The first look does not wait for GitHub: without its state yet, it shows no checks or conversations.
+    // The first look does not wait for the host: without its state yet, it shows no checks or conversations.
     let arrived = false, early = null;
     state.then(v => { arrived = true; early = v; });
     let shown = false;
@@ -990,8 +858,9 @@ async function showReport(view) {
     const got = await state;
     if (seq !== renders) return;
     details = got;
-    if (log && view.pr) log.appendLine(`viewed sync: ${!details ? 'off, no pull request state' : !details.filesComplete ? 'off, too many files' : !wholePr() ? 'off, not the whole pull request against its target' : `on, ${details.viewed.length} of ${details.filesTotal} files viewed`}`);
+    if (log && view.pr) log.appendLine(`viewed sync: ${!details ? 'off, no pull request state' : !hostFor(view.pr).syncsViewed ? `off, ${hostFor(view.pr).name} keeps it in the browser` : !details.filesComplete ? 'off, too many files' : !wholePr() ? 'off, not the whole pull request against its target' : `on, ${details.viewed.length} of ${details.filesTotal} files viewed`}`);
     await paint(html, shown ? 'upgrade' : 'full');
+    if (diffComments) diffComments.refresh(entry);
     if (view.pr) await markSeen(view.pr);
   };
   /**
@@ -1026,6 +895,7 @@ async function showReport(view) {
     const host = JSON.stringify({
       // Ticks made in earlier sessions for this pull request or branch.
       reviewed: workspaceState.get(ticksKey(), {}), prUrl: view.prUrl || '',
+      hostName: view.pr ? hostFor(view.pr).name : '', checksUrl: view.pr ? hostFor(view.pr).checksUrl(view.pr) : '',
       pending: workspaceState.get(pendingKey, []),
       threads: details ? details.threads : [], checks: details ? details.checks : '', ci: details ? details.ci : null, decision: details ? details.decision : '',
       description: details ? details.description : null, discussion: details ? details.discussion : [],
@@ -1033,7 +903,7 @@ async function showReport(view) {
       syncViewed: !!(details && details.filesComplete && wholePr()),
       restore: how.startsWith('upgrade') ? viewState : null,
       // The report header offers the switch to this pull request's branch, or the way back.
-      switchTo: !undo && head && view.review ? (view.review.branch || `#${view.review.number}`) : '',
+      switchTo: !undo && head && view.review ? (view.review.branch || view.review.name) : '',
       returnTo: undo ? undo.label : '',
     }).replace(/</g, '\\u003c');
     panel.webview.html = html
@@ -1043,7 +913,18 @@ async function showReport(view) {
   const withProgress = (text, fn) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `PR Flow: ${text}` }, fn);
 
   // Keep track of open reports, for "Show in PR Flow" from the editor.
-  const entry = { panel, root };
+  const entry = {
+    panel, root, pr: view.pr,
+    pending: () => workspaceState.get(pendingKey, []),
+    threads: () => (details ? details.threads : []),
+    async setPending(list) {
+      await workspaceState.update(pendingKey, list);
+      panel.webview.postMessage({ type: 'pendingState', value: list });
+    },
+    comment: (file, line, startLine, body) => commentOnLine(root, view.pr, commit, head, file, line, body, startLine, base),
+    reply: (to, body) => replyToThread(view.pr, to, body),
+    resolve: (id, resolved) => resolveThread(view.pr, id, resolved),
+  };
   reports.push(entry);
   vscode.commands.executeCommand('setContext', 'prflow.hasReport', true);
   // Viewed marks made or cleared on GitHub while the report is open come across when you look at it again,
@@ -1053,7 +934,7 @@ async function showReport(view) {
     if (!view.pr || !details || !details.filesComplete || !wholePr() || !panel.visible || pulling || Date.now() - pulledAt < 10 * 1000) return;
     pulling = true;
     try {
-      const viewed = await viewedFiles(view.pr);
+      const viewed = await hostFor(view.pr).viewed(view.pr);
       pulledAt = Date.now();
       if (viewed) panel.webview.postMessage({ type: 'viewedState', viewed });
     } catch { /* try again next time */ } finally {
@@ -1070,7 +951,7 @@ async function showReport(view) {
       const latest = await prHead(view.pr);
       if (latest && latest !== view.pr.headOid) {
         notified = true;
-        panel.webview.postMessage({ type: 'prUpdated', text: 'This pull request has new commits on GitHub.' });
+        panel.webview.postMessage({ type: 'prUpdated', text: `This pull request has new commits on ${hostFor(view.pr).name}.` });
       }
     } catch { /* try again next time */ }
   }, 90 * 1000) : null;
@@ -1078,6 +959,7 @@ async function showReport(view) {
     if (watch) clearInterval(watch);
     focus.dispose();
     reports.splice(reports.indexOf(entry), 1);
+    if (diffComments) diffComments.forget(entry);
     vscode.commands.executeCommand('setContext', 'prflow.hasReport', reports.length > 0);
   });
   panel.onDidChangeViewState(() => {
@@ -1113,7 +995,7 @@ async function showReport(view) {
           note = `Switched to ${done.to || 'the pull request\'s commit'} for review.`;
           patient = true;
         }
-        await withProgress(done ? `resolving links for #${view.review.number}` : 'refreshing', render);
+        await withProgress(done ? `resolving links for ${view.review.name}` : 'refreshing', render);
         patient = false;
       } else if (msg.type === 'return' && undo) {
         const back = undo;
@@ -1142,35 +1024,39 @@ async function showReport(view) {
         let result;
         try {
           if (msg.type === 'comment') {
-            result = await commentOnLine(root, view.pr, commit, head, String(msg.file || ''), Number(msg.line) || 1, String(msg.body || ''), Number(msg.startLine) || 0);
+            result = await commentOnLine(root, view.pr, commit, head, String(msg.file || ''), Number(msg.line) || 1, String(msg.body || ''), Number(msg.startLine) || 0, base);
           } else if (msg.type === 'reply') {
             result = await replyToThread(view.pr, msg.commentId, String(msg.body || ''));
           } else if (msg.type === 'resolve') {
-            result = await resolveThread(msg.threadId, !!msg.resolved);
+            result = await resolveThread(view.pr, msg.threadId, !!msg.resolved);
+            const thread = result.ok && entry.threads().find(t => t.id === msg.threadId);
+            if (thread) thread.resolved = !!msg.resolved;
           } else if (msg.type === 'issueComment') {
             result = await issueComment(view.pr, String(msg.body || ''));
           } else if (msg.type === 'viewed') {
-            // Viewed is private to you and has no line numbers, so a local copy that differs from GitHub does not matter here.
+            // Viewed is private to you and has no line numbers, so a local copy that differs does not matter here.
             if (!details || !wholePr()) result = { ok: false, error: 'Viewed is only synced when the whole pull request is shown against its own target.' };
-            else result = await setViewed(details.id, String(msg.path || ''), !!msg.viewed);
+            else result = await setViewed(view.pr, details.id, String(msg.path || ''), !!msg.viewed);
             if (log) log.appendLine(`viewed ${msg.viewed ? 'on' : 'off'} ${msg.path}: ${result.ok ? 'ok' : result.error}`);
           } else {
-            result = await submitReview(root, view.pr, commit, head, msg.event, String(msg.body || ''), msg.comments);
+            result = await submitReview(root, view.pr, commit, head, msg.event, String(msg.body || ''), msg.comments, base);
             if (result.ok) await workspaceState.update(pendingKey, []);
           }
         } catch (e) {
           result = { ok: false, error: `Not sent: ${e.message || e}` };
         }
         panel.webview.postMessage({ id: msg.id, ...result });
+        if (diffComments) diffComments.refresh(entry);
       } else if (msg.type === 'pending' && Array.isArray(msg.value)) {
         await workspaceState.update(pendingKey, msg.value);
+        if (diffComments) diffComments.refresh(entry);
       } else if (msg.type === 'reload') {
         await withProgress('reloading', async () => {
           if (view.pr) {
             if (view.pr.fetch) await run('git', ['fetch', '--quiet', 'origin', ...view.pr.fetch], root).catch(() => {});
             const latest = await prHead(view.pr).catch(() => '');
             if (latest) view.pr.headOid = latest;
-            if (!head && !undo) note = 'GitHub has newer commits than your copy of this branch. Pull to include them.';
+            if (!head && !undo) note = 'The pull request has newer commits than your copy of this branch. Pull to include them.';
           }
           notified = false;
           await render();
@@ -1184,11 +1070,15 @@ async function showReport(view) {
         await vscode.env.clipboard.writeText(markdown);
         vscode.window.showInformationMessage('PR Flow: summary copied as Markdown.');
       } else if (msg.type === 'diff' && typeof msg.file === 'string') {
-        if (since && details && details.lastReview) await openDiff(root, details.lastReview.oid, head, msg.file, Number(msg.line) || 1, true);
-        else await openDiff(root, base, head, msg.file, Number(msg.line) || 1);
+        // Let the diff editor take comments too, when its right-hand side is the pull request's code.
+        const onDiff = async (uri, from) => {
+          if (view.pr && !commit && diffComments) await diffComments.watch(entry, uri, msg.file, await changedRanges(root, from, head, msg.file));
+        };
+        if (since && details && details.lastReview) await openDiff(root, details.lastReview.oid, head, msg.file, Number(msg.line) || 1, true, onDiff);
+        else await openDiff(root, base, head, msg.file, Number(msg.line) || 1, false, onDiff);
       } else if ((msg.type === 'runTests' || msg.type === 'copyTests') && Array.isArray(msg.files)) {
         if (msg.type === 'runTests') {
-          await runTests(root, msg.files, head ? (view.pr ? `pull request #${view.pr.number}` : head) : '');
+          await runTests(root, msg.files, head ? (view.pr ? `pull request ${prName(view.pr)}` : head) : '');
         } else {
           const { command } = testCommand(root, msg.files);
           if (!command) throw new Error('Could not work out how to run these tests. Set "prflow.testCommand" in settings, with {files} where the files go.');
@@ -1225,12 +1115,13 @@ async function showReport(view) {
 }
 
 const SEEN_KEY = 'prflow.seen';
-const seenId = (owner, repo, number) => `${owner}/${repo}#${number}`.toLowerCase();
+// GitHub.com ids carry no host, as they did before other hosts were supported.
+const seenId = (at, number) => `${at.host === 'github.com' ? '' : `${at.host}/`}${at.owner}/${at.repo}#${number}`.toLowerCase();
 let prList = null;
 /** Remember which commit of a pull request you last had a report open for. */
 async function markSeen(pr) {
   const seen = { ...workspaceState.get(SEEN_KEY, {}) };
-  const id = seenId(pr.owner, pr.repo, pr.number);
+  const id = seenId(pr.at, pr.number);
   const changed = workspaceState.get(CHANGED_KEY, {});
   if (changed[id]) {
     const rest = { ...changed };
@@ -1258,17 +1149,18 @@ async function offerReturn() {
   if (current !== (undo.to || 'HEAD')) {
     // Already back on a branch by other means; just forget the bookmark.
     await workspaceState.update(RETURN_KEY, undefined);
-    if (undo.stash && log) log.appendLine(`note: changes stashed before reviewing #${undo.number} may still be in "git stash list"`);
+    if (undo.stash && log) log.appendLine(`note: changes stashed before reviewing ${undo.name || `#${undo.number}`} may still be in "git stash list"`);
     return;
   }
   const answer = await vscode.window.showInformationMessage(
-    `PR Flow: you are still on ${undo.to || 'the review checkout'} for reviewing #${undo.number}.`, `Return to ${undo.label}`, 'Stay here');
+    `PR Flow: you are still on ${undo.to || 'the review checkout'} for reviewing ${undo.name || `#${undo.number}`}.`, `Return to ${undo.label}`, 'Stay here');
   if (answer === `Return to ${undo.label}`) await reviewReturn(root, undo);
 }
 
 /** Fetch what is missing or stale of a pull request's two branches. */
-async function fetchPrRefs(root, owner, repo, pr) {
-  // Fetch only what is missing or stale: GitHub already told us which commits the PR points at.
+async function fetchPrRefs(root, pr) {
+  const { owner, repo } = pr.at;
+  // Fetch only what is missing or stale: the host already told us which commits the PR points at.
   const sameRepo = pr.headRepository && pr.headRepository.nameWithOwner.toLowerCase() === `${owner}/${repo}`.toLowerCase();
   const head = sameRepo ? `origin/${pr.headRefName}` : `refs/prflow/pr-${pr.number}`;
   const headRef = sameRepo ? `refs/remotes/origin/${pr.headRefName}` : head;
@@ -1282,11 +1174,11 @@ async function fetchPrRefs(root, owner, repo, pr) {
   };
   const specs = [];
   if ((await localSha(headRef)) !== pr.headRefOid) {
-    specs.push(sameRepo ? `+refs/heads/${pr.headRefName}:${headRef}` : `+refs/pull/${pr.number}/head:${head}`);
+    specs.push(sameRepo ? `+refs/heads/${pr.headRefName}:${headRef}` : `+${hostFor(pr).headRef(pr.number)}:${head}`);
   }
   if ((await localSha(baseRef)) !== pr.baseRefOid) specs.push(`+refs/heads/${pr.baseRefName}:${baseRef}`);
   if (specs.length) {
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `PR Flow: fetching #${pr.number}` },
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `PR Flow: fetching ${prName(pr)}` },
       () => timed(`git fetch (${specs.length} branch${specs.length === 1 ? '' : 'es'})`, () => run('git', ['fetch', '--quiet', 'origin', ...specs], root)));
   } else if (log) {
     log.appendLine(`${new Date().toLocaleTimeString()}  git fetch: skipped, both branches are up to date`);
@@ -1296,14 +1188,15 @@ async function fetchPrRefs(root, owner, repo, pr) {
 
 // Pull requests being opened right now. A second click on one waits for that load instead of starting another.
 const opening = new Map();
-function openPr(root, owner, repo, pr) {
+function openPr(root, pr) {
   const key = `${root}#${pr.number}`;
-  if (!opening.has(key)) opening.set(key, openPrNow(root, owner, repo, pr).finally(() => opening.delete(key)));
+  if (!opening.has(key)) opening.set(key, openPrNow(root, pr).finally(() => opening.delete(key)));
   return opening.get(key);
 }
 
-async function openPrNow(root, owner, repo, pr) {
-  const { sameRepo, head, headRef, baseRef, localSha } = await fetchPrRefs(root, owner, repo, pr);
+async function openPrNow(root, pr) {
+  const { owner, repo } = pr.at;
+  const { sameRepo, head, headRef, baseRef, localSha } = await fetchPrRefs(root, pr);
 
   let base = `origin/${pr.baseRefName}`;
   if (vscode.workspace.getConfiguration('prflow').get('alwaysAskBase', false)) {
@@ -1331,7 +1224,7 @@ async function openPrNow(root, owner, repo, pr) {
       const parts = [];
       if (ahead) parts.push(`${ahead} commit${ahead === 1 ? '' : 's'} ahead of`);
       if (behind) parts.push(`${behind} commit${behind === 1 ? '' : 's'} behind`);
-      notes.push(`Showing your local copy of this branch${parts.length ? `, which is ${parts.join(' and ')} the pull request on GitHub` : ''}.`);
+      notes.push(`Showing your local copy of this branch${parts.length ? `, which is ${parts.join(' and ')} the pull request` : ''}.`);
     }
     let dirty = '';
     try {
@@ -1340,36 +1233,35 @@ async function openPrNow(root, owner, repo, pr) {
     if (dirty) notes.push('Includes your uncommitted changes.');
     note = notes.join(' ');
   } else if (log) {
-    log.appendLine(`#${pr.number} is not the checked-out branch, so references are matched by name`);
+    log.appendLine(`${prName(pr)} is not the checked-out branch, so references are matched by name`);
   }
-  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `PR Flow: analysing #${pr.number}` },
+  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `PR Flow: analysing ${prName(pr)}` },
     () => showReport({
-      root, title: `PR #${pr.number} flow`, key: `pr-${pr.number}`, prUrl: pr.url, base, head: target, defaultNote: 'PR target', note,
+      root, title: `${hostFor(pr).mark === '!' ? 'MR' : 'PR'} ${prName(pr)} flow`, key: `pr-${pr.number}`, prUrl: pr.url, base, head: target, defaultNote: 'PR target', note,
       pr: {
-        owner, repo, number: pr.number, url: pr.url, headOid: pr.headRefOid,
-        fetch: [sameRepo ? `+refs/heads/${pr.headRefName}:${headRef}` : `+refs/pull/${pr.number}/head:${head}`, `+refs/heads/${pr.baseRefName}:${baseRef}`],
+        at: pr.at, owner, repo, number: pr.number, url: pr.url, headOid: pr.headRefOid,
+        fetch: [sameRepo ? `+refs/heads/${pr.headRefName}:${headRef}` : `+${hostFor(pr).headRef(pr.number)}:${head}`, `+refs/heads/${pr.baseRefName}:${baseRef}`],
       },
       branch: pr.headRefName, ticketHint: `${pr.headRefName} ${pr.title}`, prBody: pr.body || '',
-      review: target ? { number: pr.number, ref: headRef, branch: sameRepo ? pr.headRefName : '' } : null,
+      review: target ? { number: pr.number, name: prName(pr), ref: headRef, branch: sameRepo ? pr.headRefName : '' } : null,
     }));
 }
 
 /** Sidebar: switch to a pull request's branch (stashing your changes), then show its report with exact links. */
 async function switchToPr(item) {
   if (!item || !item.prArgs) return;
-  const [root, owner, repo, pr] = item.prArgs;
-  const { sameRepo, headRef } = await fetchPrRefs(root, owner, repo, pr);
-  const done = await reviewCheckout(root, { number: pr.number, ref: headRef, branch: sameRepo ? pr.headRefName : '' });
+  const [root, pr] = item.prArgs;
+  const { sameRepo, headRef } = await fetchPrRefs(root, pr);
+  const done = await reviewCheckout(root, { number: pr.number, name: prName(pr), ref: headRef, branch: sameRepo ? pr.headRefName : '' });
   if (!done) return;
   if (prList) prList.refresh();
-  await openPr(root, owner, repo, pr);
+  await openPr(root, pr);
 }
 
 async function reviewPr() {
   const root = await repoRoot();
-  const { owner, repo } = await githubRepo(root);
-  const pr = await pickPr(owner, repo);
-  if (pr) await openPr(root, owner, repo, pr);
+  const pr = await pickPr(await hostedRepo(root));
+  if (pr) await openPr(root, pr);
 }
 
 /** Sidebar: pull requests grouped by why they matter to you. */
@@ -1383,7 +1275,7 @@ const checksOf = pr => {
 };
 const reviewersWith = (pr, state) =>
   [...new Set(((pr.latestReviews && pr.latestReviews.nodes) || []).filter(r => r && r.state === state && r.author).map(r => r.author.login))];
-// GitHub gives an overall decision only when the repository requires reviews; otherwise go by the reviewers' latest reviews.
+// The host gives an overall decision only when the repository requires reviews; otherwise go by the reviewers' latest reviews.
 const decisionOf = pr => pr.reviewDecision
   || (reviewersWith(pr, 'CHANGES_REQUESTED').length ? 'CHANGES_REQUESTED' : reviewersWith(pr, 'APPROVED').length ? 'APPROVED' : 'REVIEW_REQUIRED');
 
@@ -1405,14 +1297,14 @@ class PrList {
   setBadge(count) {
     if (this.view) this.view.badge = count ? { value: count, tooltip: `${count} pull request${count === 1 ? '' : 's'} awaiting your review` } : undefined;
   }
-  /** Count without the list having to be open. Leaves the badge alone when GitHub cannot be asked. */
+  /** Count without the list having to be open. Leaves the badge alone when the host cannot be asked. */
   async updateBadge() {
     try {
       const root = await repoRoot();
-      const repo = await githubRepo(root);
+      const repo = await hostedRepo(root);
       const [awaiting, mine] = await Promise.all([
-        fetchPrs(repo.owner, repo.repo, 'review-requested:@me', false),
-        fetchPrs(repo.owner, repo.repo, 'author:@me', false),
+        fetchPrs(repo, 'review', false),
+        fetchPrs(repo, 'mine', false),
       ]);
       this.setBadge(awaiting ? awaiting.length : 0);
       if (mine) await this.noticeMine(root, repo, mine);
@@ -1426,7 +1318,7 @@ class PrList {
     const known = { ...workspaceState.get(DECISIONS_KEY, {}) }, changed = { ...workspaceState.get(CHANGED_KEY, {}) };
     let any = false;
     for (const pr of prs) {
-      const id = seenId(repo.owner, repo.repo, pr.number), now = pr.isDraft ? '' : decisionOf(pr);
+      const id = seenId(repo, pr.number), now = pr.isDraft ? '' : decisionOf(pr);
       if (id in known && known[id] !== now && (now === 'APPROVED' || now === 'CHANGES_REQUESTED')) {
         changed[id] = now;
         any = true;
@@ -1440,24 +1332,24 @@ class PrList {
   }
   async announce(root, repo, pr, decision) {
     const who = reviewersWith(pr, decision), by = who.length ? ` by ${who.join(', ')}` : '';
-    const name = `#${pr.number} ${pr.title}`;
-    // Approved pull requests are merged on GitHub, so that is the first choice offered.
+    const name = `${prName(pr)} ${pr.title}`, open = `Open on ${hostFor(pr).name}`;
+    // Approved pull requests are merged on the host, so that is the first choice offered.
     const pick = decision === 'APPROVED'
-      ? await vscode.window.showInformationMessage(`PR Flow: ${name} was approved${by}.`, 'Open on GitHub', 'Show flow')
-      : await vscode.window.showWarningMessage(`PR Flow: changes were requested on ${name}${by}.`, 'Show flow', 'Open on GitHub');
-    if (pick === 'Open on GitHub') await vscode.env.openExternal(vscode.Uri.parse(pr.url));
-    else if (pick === 'Show flow') await vscode.commands.executeCommand('prflow.openPr', root, repo.owner, repo.repo, pr);
+      ? await vscode.window.showInformationMessage(`PR Flow: ${name} was approved${by}.`, open, 'Show flow')
+      : await vscode.window.showWarningMessage(`PR Flow: changes were requested on ${name}${by}.`, 'Show flow', open);
+    if (pick === open) await vscode.env.openExternal(vscode.Uri.parse(pr.url));
+    else if (pick === 'Show flow') await vscode.commands.executeCommand('prflow.openPr', root, pr);
   }
   getTreeItem(item) {
     return item;
   }
   prItem(root, repo, pr, branch = '', mine = false) {
-    const item = new vscode.TreeItem(`#${pr.number} ${pr.title}`);
-    // The switch icon shows on pull requests whose branch you are not on; Open on GitHub on approved ones.
+    const item = new vscode.TreeItem(`${prName(pr)} ${pr.title}`);
+    // The switch icon shows on pull requests whose branch you are not on; Open in browser on approved ones.
     item.contextValue = (pr.headRefName === branch ? 'pr-current' : 'pr') + (!pr.isDraft && decisionOf(pr) === 'APPROVED' ? '-approved' : '');
-    item.prArgs = [root, repo.owner, repo.repo, pr];
+    item.prArgs = [root, pr];
     // Opened here before, and the pull request has moved on since.
-    const seen = workspaceState.get(SEEN_KEY, {})[seenId(repo.owner, repo.repo, pr.number)];
+    const seen = workspaceState.get(SEEN_KEY, {})[seenId(repo, pr.number)];
     const moved = !!seen && seen !== pr.headRefOid;
     item.description = `${moved ? 'new commits · ' : ''}${pr.headRefName} → ${pr.baseRefName}`;
     item.tooltip = `${pr.title}\n${pr.author ? pr.author.login : 'unknown'}${pr.isDraft ? ' · draft' : ''}${moved ? '\nNew commits since you last opened it here' : ''}\n${pr.url}`;
@@ -1465,7 +1357,7 @@ class PrList {
     if (mine && !pr.isDraft) {
       // Your own: how its review and checks stand, marked while a change of decision is unopened.
       const decision = decisionOf(pr), checks = CHECKS_LABEL[checksOf(pr)] || '';
-      const fresh = !!workspaceState.get(CHANGED_KEY, {})[seenId(repo.owner, repo.repo, pr.number)];
+      const fresh = !!workspaceState.get(CHANGED_KEY, {})[seenId(repo, pr.number)];
       const state = [REVIEW_LABEL[decision], checks].filter(Boolean).join(' · ');
       if (state) item.description = `${fresh ? '● ' : ''}${state} · ${item.description}`;
       // Approved, changes asked for, or still waiting for a review: each has its own icon.
@@ -1473,9 +1365,9 @@ class PrList {
         : decision === 'CHANGES_REQUESTED' ? new vscode.ThemeIcon('error', new vscode.ThemeColor('charts.red'))
         : new vscode.ThemeIcon('clock', new vscode.ThemeColor('charts.yellow'));
       const approvers = reviewersWith(pr, 'APPROVED'), askers = reviewersWith(pr, 'CHANGES_REQUESTED');
-      item.tooltip += `${state ? `\n${state}` : ''}${approvers.length ? `\nApproved by ${approvers.join(', ')}` : ''}${askers.length ? `\nChanges requested by ${askers.join(', ')}` : ''}${decision === 'APPROVED' ? '\nMerge it on GitHub.' : ''}`;
+      item.tooltip += `${state ? `\n${state}` : ''}${approvers.length ? `\nApproved by ${approvers.join(', ')}` : ''}${askers.length ? `\nChanges requested by ${askers.join(', ')}` : ''}${decision === 'APPROVED' ? `\nMerge it on ${hostFor(pr).name}.` : ''}`;
     }
-    item.command = { command: 'prflow.openPr', title: 'Show flow', arguments: [root, repo.owner, repo.repo, pr] };
+    item.command = { command: 'prflow.openPr', title: 'Show flow', arguments: [root, pr] };
     return item;
   }
   async getChildren(element) {
@@ -1483,8 +1375,9 @@ class PrList {
     let root, repo;
     try {
       root = await repoRoot();
-      repo = await githubRepo(root);
-    } catch {
+      repo = await hostedRepo(root);
+    } catch (e) {
+      if (log) log.appendLine(`sidebar: ${e.message || e}`);
       this.setState('noRepo');
       return [];
     }
@@ -1493,17 +1386,17 @@ class PrList {
       branch = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], root)).trim();
     } catch { /* detached or unborn HEAD */ }
     const wanted = [];
-    if (branch && branch !== 'HEAD') wanted.push([`Current branch`, `head:${branch}`]);
+    if (branch && branch !== 'HEAD') wanted.push(['Current branch', { branch }]);
     if (this.showAll) {
-      wanted.push(['All open', '']);
+      wanted.push(['All open', 'all']);
     } else {
-      wanted.push(['My pull requests', 'author:@me']);
-      wanted.push(['Awaiting my review', 'review-requested:@me']);
-      wanted.push(['Already reviewed by me', 'reviewed-by:@me -author:@me']);
+      wanted.push(['My pull requests', 'mine']);
+      wanted.push(['Awaiting my review', 'review']);
+      wanted.push(['Already reviewed by me', 'reviewed']);
     }
     let results;
     try {
-      results = await timed('list pull requests', () => Promise.all(wanted.map(([, filter]) => fetchPrs(repo.owner, repo.repo, filter, false))));
+      results = await timed('list pull requests', () => Promise.all(wanted.map(([, which]) => fetchPrs(repo, which, false))));
     } catch (e) {
       this.setState('error');
       const item = new vscode.TreeItem(`Could not load pull requests: ${e.message || e}`);
@@ -1515,16 +1408,15 @@ class PrList {
       return [];
     }
     const groups = [];
-    wanted.forEach(([label, filter], i) => {
-      // GitHub's head: filter matches by prefix, so keep exact branch matches only.
-      const prs = filter.startsWith('head:') ? results[i].filter(pr => pr.headRefName === branch) : results[i];
-      if (filter.startsWith('review-requested:')) this.setBadge(prs.length);
+    wanted.forEach(([label, which], i) => {
+      const prs = results[i];
+      if (which === 'review') this.setBadge(prs.length);
       if (!prs.length) return;
       const group = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.Expanded);
       group.description = String(prs.length);
       group.children = prs.map(pr => this.prItem(root, repo, pr, branch));
       // Your own pull requests: one folder for those ready for review, one for drafts (folded).
-      if (filter === 'author:@me') {
+      if (which === 'mine') {
         group.children = [['Ready for review', false, 'git-pull-request'], ['Drafts', true, 'git-pull-request-draft']].map(([name, draft, icon]) => {
           const mine = prs.filter(pr => !!pr.isDraft === draft);
           if (!mine.length) return null;
@@ -1593,6 +1485,7 @@ function guarded(fn) {
 function activate(context) {
   extensionUri = context.extensionUri;
   workspaceState = context.workspaceState;
+  secrets = context.secrets || null;
   log = vscode.window.createOutputChannel('PR Flow');
   context.subscriptions.push(log);
   // Always-visible entry point at the bottom right; the editor toolbar button only shows while a file is open.
@@ -1602,6 +1495,8 @@ function activate(context) {
   status.command = 'prflow.reviewPr';
   status.show();
 
+  diffComments = new DiffComments();
+  context.subscriptions.push(diffComments);
   const list = prList = new PrList();
   list.view = vscode.window.createTreeView('prflow.prs', { treeDataProvider: list });
   // Keep the count and the list current while the window is in use.
@@ -1619,13 +1514,13 @@ function activate(context) {
     vscode.commands.registerCommand('prflow.showSymbol', guarded(showSymbol)),
     vscode.commands.registerCommand('prflow.toggleAll', () => { list.showAll = !list.showAll; list.refresh(); }),
     vscode.commands.registerCommand('prflow.signIn', guarded(async () => {
-      await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
+      await hostToken(await hostedRepo(await repoRoot()), true);
       list.refresh();
     })),
-    vscode.commands.registerCommand('prflow.openOnGitHub', item => item && item.prArgs && vscode.env.openExternal(vscode.Uri.parse(item.prArgs[3].url))),
+    vscode.commands.registerCommand('prflow.openOnGitHub', item => item && item.prArgs && vscode.env.openExternal(vscode.Uri.parse(item.prArgs[1].url))),
     vscode.commands.registerCommand('prflow.switchToPr', item => guarded(() => switchToPr(item))()),
-    vscode.commands.registerCommand('prflow.openPr', (root, owner, repo, pr) => guarded(() => openPr(root, owner, repo, pr))()),
-    vscode.authentication.onDidChangeSessions(e => { if (e.provider.id === 'github') list.refresh(); }));
+    vscode.commands.registerCommand('prflow.openPr', (root, pr) => guarded(() => openPr(root, pr))()),
+    vscode.authentication.onDidChangeSessions(e => { if (e.provider.id.startsWith('github')) list.refresh(); }));
   guarded(offerReturn)();
 }
 

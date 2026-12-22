@@ -162,6 +162,12 @@ fn main() -> Result<()> {
     let mut removed_blocks: HashMap<String, Vec<report::RemovedBlock>> = HashMap::new();
     let mut other = Vec::new();
     let mut scip_missed = 0;
+    // Blocks that moved, seen from where they arrived; `moved` itself marks where they left.
+    let moved = git::moved_blocks(&diffs);
+    let mut moved_from: HashMap<String, Vec<report::MovedFrom>> = HashMap::new();
+    for m in &moved {
+        moved_from.entry(m.to_file.clone()).or_default().push(report::MovedFrom { line: m.to_line, count: m.len, file: m.from_file.clone(), from_line: m.from_line });
+    }
     for d in &diffs {
         if d.status == git::Status::Deleted {
             other.push(report::other_file(d, "deleted"));
@@ -186,7 +192,13 @@ fn main() -> Result<()> {
         for h in &d.hunks {
             if !h.removed.is_empty() {
                 let before = if h.new_count > 0 { h.new_start } else { h.new_start + 1 };
-                removed.push(report::RemovedBlock { before, lines: h.removed.clone(), pure: h.new_count == 0 });
+                let old_path = d.old_path.as_ref().unwrap_or(&d.path);
+                let moved_to = moved
+                    .iter()
+                    .filter(|m| m.from_file == *old_path && (h.old_start..h.old_start + h.removed.len()).contains(&m.from_line))
+                    .map(|m| report::MovedTo { offset: m.from_line - h.old_start, count: m.len, file: m.to_file.clone(), line: m.to_line })
+                    .collect();
+                removed.push(report::RemovedBlock { old_start: h.old_start, before, lines: h.removed.clone(), added: h.new_count, moved_to, pure: h.new_count == 0 });
             }
             added.extend((h.new_start..h.new_start + h.new_count).filter(|l| !h.blank_new.contains(l)));
             for line in (h.new_start..h.new_start + h.new_count).filter(|l| !h.blank_new.contains(l)) {
@@ -226,6 +238,24 @@ fn main() -> Result<()> {
         for w in wrappers {
             touched.remove(&w);
         }
+        // The hunks that do more than reformat: they keep a symbol from being marked as formatting only.
+        let mut strings = None;
+        let real: Vec<&git::Hunk> = d
+            .hunks
+            .iter()
+            .filter(|h| {
+                if !git::formatting_only(&h.removed, &h.inserted, &d.path) {
+                    return true;
+                }
+                // Whitespace inside a multi-line string is part of its value.
+                let strings = strings.get_or_insert_with(|| {
+                    let src = ws.read_lines(&d.path).unwrap_or_default().join("\n");
+                    lang::multiline_string_lines(ws.files[f as usize].lang, src.as_bytes())
+                });
+                (h.new_start..h.new_start + h.new_count.max(1)).any(|l| strings.contains(&l))
+            })
+            .collect();
+        let file = &ws.files[f as usize];
         if touched.is_empty() {
             let note = match (&renamed, d.added + d.removed) {
                 (Some(r), _) => r.clone(),
@@ -247,6 +277,9 @@ fn main() -> Result<()> {
                     }
                     _ => def != 0 && c.removed == 0 && c.added >= span,
                 };
+            // A deletion sits after line `new_start`; counting it against the symbol that ends there is the safe side.
+            c.formatting_only = !c.new
+                && !real.iter().any(|h| h.new_start <= dd.end_line && h.new_start + h.new_count.max(1) > dd.start_line);
             changes.insert((f, def as u32), c);
         }
     }
@@ -268,11 +301,15 @@ If the index was built in a subdirectory, pass --scip-root."
     }
     ws.sampled = changes.keys().copied().collect();
 
+    // Routes, stylesheets, reverse lookups and removed links need the whole repository parsed.
+    ws.ensure_all();
+    let mut removed_links = find_removed_links(&mut ws, &before, &diffs, &mut changes);
+    // A file listed as touching no symbol does, if a symbol in it lost a call.
+    other.retain(|o| o.note != "code removed, no remaining symbol touched" || !removed_links.keys().any(|&id| ws.path(id) == o.path));
+
     let (mut tests, changed): (Vec<DefId>, Vec<DefId>) = changes.keys().copied().partition(|&id| ws.is_test(id));
     tests.sort_by_key(|&id| (ws.path(id).to_string(), id.1));
     let changed: HashSet<DefId> = changed.into_iter().collect();
-    // Routes, stylesheets and reverse lookups need the whole repository parsed.
-    ws.ensure_all();
     let edges = graph::build(&mut ws, &changed, cli.hops);
     lap("scan repository and link");
     let comps = graph::components(&ws, &changed, &edges, cli.order == Order::BottomUp);
@@ -343,6 +380,10 @@ If the index was built in a subdirectory, pass --scip-root."
         }
     }
 
+    for (id, links) in std::mem::take(&mut removed_links) {
+        callers.entry(id).or_default().removed_links = links;
+    }
+
     lap("removed symbols");
     let mut flows = Vec::new();
     let mut isolated = Vec::new();
@@ -377,10 +418,10 @@ If the index was built in a subdirectory, pass --scip-root."
 
     if cli.format != Format::Markdown {
         for f in &mut flows {
-            report::attach_code(&mut ws, &added_lines, &removed_blocks, &mut f.symbols);
+            report::attach_code(&mut ws, &added_lines, &removed_blocks, &moved_from, &mut f.symbols);
         }
-        report::attach_code(&mut ws, &added_lines, &removed_blocks, &mut isolated);
-        report::attach_code(&mut ws, &added_lines, &removed_blocks, &mut test_syms);
+        report::attach_code(&mut ws, &added_lines, &removed_blocks, &moved_from, &mut isolated);
+        report::attach_code(&mut ws, &added_lines, &removed_blocks, &moved_from, &mut test_syms);
     }
 
     let resolution = match (ws.scip.is_some(), ws.used_names) {
@@ -535,6 +576,78 @@ fn find_deleted(
         }
     }
     out
+}
+
+/// References the change deleted from a symbol to another, where both are still there. Only
+/// claimed when the caller no longer mentions the name at all and the name resolves to one symbol.
+/// A caller not otherwise counted as changed (its last line was deleted) is added to `changes`.
+fn find_removed_links(
+    ws: &mut Workspace,
+    before: &HashMap<String, (String, lang::ParsedFile)>,
+    diffs: &[git::FileDiff],
+    changes: &mut HashMap<DefId, Change>,
+) -> HashMap<DefId, Vec<report::RemovedLink>> {
+    let same = |a: &lang::Def, b: &lang::Def| a.name == b.name && a.container == b.container && a.kind == b.kind;
+    // Definitions that are no longer where they were: a name among them may now resolve to a namesake.
+    let mut gone: Vec<&lang::Def> = Vec::new();
+    for (path, (_, old)) in before {
+        let now = ws.load(path);
+        gone.extend(old.defs.iter().skip(1).filter(|o| !now.is_some_and(|f| ws.files[f as usize].defs.iter().any(|n| same(n, o)))));
+    }
+    let mut out: HashMap<DefId, Vec<report::RemovedLink>> = HashMap::new();
+    for d in diffs.iter().filter(|d| d.status != git::Status::Deleted) {
+        let Some((_, old)) = before.get(&d.path) else { continue };
+        let Some(f) = ws.load(&d.path) else { continue };
+        let removed: HashSet<usize> = d.hunks.iter().flat_map(|h| h.old_start..h.old_start + h.removed.len()).collect();
+        let Some(source) = ws.read_lines(&d.path) else { continue };
+        for r in old.refs.iter().filter(|r| r.def != 0 && removed.contains(&(r.row as usize + 1))) {
+            let was = &old.defs[r.def];
+            // The caller must be one definition before and one after.
+            let now: Vec<usize> = (1..ws.files[f as usize].defs.len()).filter(|&i| same(&ws.files[f as usize].defs[i], was)).collect();
+            let [def] = now.as_slice() else { continue };
+            if old.defs.iter().filter(|o| same(o, was)).count() != 1 {
+                continue;
+            }
+            let caller = &ws.files[f as usize].defs[*def];
+            let (start, end) = (caller.start_line, caller.end_line.min(source.len()));
+            if start == 0 || source[start - 1..end].iter().any(|l| mentions(l, &r.name)) {
+                continue;
+            }
+            let Some(to) = ws.resolve_removed(f, *def, r, old) else { continue };
+            let target = ws.def(to);
+            // A new symbol can only have been called before if it is one that moved.
+            let new = changes.get(&to).is_some_and(|c| c.new);
+            let mut namesakes = gone.iter().filter(|g| g.name == target.name).peekable();
+            let existed = if new { namesakes.peek().is_some() && namesakes.all(|g| same(g, target)) } else { namesakes.peek().is_none() };
+            if !existed {
+                continue;
+            }
+            let link = report::RemovedLink {
+                name: graph::display_name(ws, to),
+                file: ws.path(to).to_string(),
+                line: target.start_line,
+                was_line: r.row as usize + 1,
+                call: r.call,
+                to,
+            };
+            let id = (f, *def as u32);
+            changes.entry(id).or_insert_with(|| {
+                let lines = (was.start_line..=was.end_line).filter(|l| removed.contains(l)).count();
+                Change { removed: lines, ..Default::default() }
+            });
+            let links = out.entry(id).or_default();
+            if !links.iter().any(|l| l.to == to) {
+                links.push(link);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a line still says `name`, as a whole word.
+fn mentions(line: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(name).any(|(at, _)| !line[..at].ends_with(word) && !line[at + name.len()..].starts_with(word))
 }
 
 #[derive(serde::Serialize)]

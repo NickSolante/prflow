@@ -1,0 +1,26 @@
+links: names
+
+flow 1: save
+  1. save [function changed] +1 -3 no longer calls checkPermission (auth.ts:1, was line 4)
+  2. write [function changed] +1 -1
+  3. remove [function changed] +1 -1
+  save calls write at 4
+  remove calls write at 10
+  sequence from save:
+      participant caller as Caller
+      participant p0 as store.ts
+      caller->>p0: save() [changed]
+      p0->>p0: write() [changed]
+  sequence from remove:
+      participant caller as Caller
+      participant p0 as store.ts
+      caller->>p0: remove() [changed]
+      p0->>p0: write() [changed]
+
+isolated:
+  checkPermission [function changed] +1 -1
+  notify [function changed] +1 -1
+  close [function changed] +0 -1 no longer calls notify (jobs.py:1, was line 7)
+
+removed:
+  legacyCheck [function] no mentions, 3 lines of code

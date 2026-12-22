@@ -2,7 +2,7 @@
   "name": "prflow",
   "displayName": "PR Flow",
   "description": "See how the changes in a pull request connect: reading order, dependency graph and call sequence.",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "publisher": "local",
   "license": "Apache-2.0",
   "engines": {
@@ -39,7 +39,7 @@
       },
       {
         "command": "prflow.signIn",
-        "title": "PR Flow: Sign in to GitHub"
+        "title": "PR Flow: Sign in to the code host"
       },
       {
         "command": "prflow.openPr",
@@ -56,8 +56,38 @@
       },
       {
         "command": "prflow.openOnGitHub",
-        "title": "PR Flow: Open on GitHub",
-        "icon": "$(github)"
+        "title": "PR Flow: Open in browser",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "prflow.diffQueue",
+        "title": "Add to review",
+        "enablement": "!commentIsEmpty"
+      },
+      {
+        "command": "prflow.diffPost",
+        "title": "Post now",
+        "enablement": "!commentIsEmpty"
+      },
+      {
+        "command": "prflow.diffReply",
+        "title": "Reply",
+        "enablement": "!commentIsEmpty"
+      },
+      {
+        "command": "prflow.diffResolve",
+        "title": "Resolve conversation",
+        "icon": "$(pass)"
+      },
+      {
+        "command": "prflow.diffReopen",
+        "title": "Unresolve conversation",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "prflow.diffRemove",
+        "title": "Remove from review",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -100,6 +130,30 @@
         {
           "command": "prflow.openOnGitHub",
           "when": "false"
+        },
+        {
+          "command": "prflow.diffQueue",
+          "when": "false"
+        },
+        {
+          "command": "prflow.diffPost",
+          "when": "false"
+        },
+        {
+          "command": "prflow.diffReply",
+          "when": "false"
+        },
+        {
+          "command": "prflow.diffResolve",
+          "when": "false"
+        },
+        {
+          "command": "prflow.diffReopen",
+          "when": "false"
+        },
+        {
+          "command": "prflow.diffRemove",
+          "when": "false"
         }
       ],
       "editor/context": [
@@ -129,6 +183,40 @@
           "command": "prflow.openOnGitHub",
           "when": "view == prflow.prs && viewItem =~ /^pr/",
           "group": "navigation@2"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "prflow.diffQueue",
+          "group": "inline@1",
+          "when": "commentController == prflow && commentThreadIsEmpty"
+        },
+        {
+          "command": "prflow.diffPost",
+          "group": "inline@2",
+          "when": "commentController == prflow && commentThreadIsEmpty"
+        },
+        {
+          "command": "prflow.diffReply",
+          "group": "inline@1",
+          "when": "commentController == prflow && commentThread =~ /^talk/"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "prflow.diffResolve",
+          "group": "navigation",
+          "when": "commentController == prflow && commentThread == talk-open"
+        },
+        {
+          "command": "prflow.diffReopen",
+          "group": "navigation",
+          "when": "commentController == prflow && commentThread == talk-resolved"
+        },
+        {
+          "command": "prflow.diffRemove",
+          "group": "navigation",
+          "when": "commentController == prflow && commentThread == pending"
         }
       ]
     },
@@ -170,12 +258,23 @@
         "prflow.ticketUrl": {
           "type": "string",
           "default": "",
-          "description": "Link for the issue key found in the branch name or pull request title, with {key} where the key goes, for example https://yourcompany.atlassian.net/browse/{key}. Usually not needed: the extension works it out from the repository's GitHub autolinks, or from a tracker link in the pull request description or recent commit messages."
+          "description": "Link for the issue key found in the branch name or pull request title, with {key} where the key goes, for example https://yourcompany.atlassian.net/browse/{key}. Usually not needed: the extension works it out from the repository's autolinks on GitHub, or from a tracker link in the pull request description or recent commit messages."
         },
         "prflow.testCommand": {
           "type": "string",
           "default": "",
           "description": "Command that runs a set of test files, with {files} where the file paths go, run from the repository root. For example: pnpm exec jest {files}. Leave empty to work it out from each file's package.json (Jest, Vitest, Mocha), or use pytest, go test or cargo test by file type."
+        },
+        "prflow.hosts": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "enum": [
+              "github",
+              "gitlab"
+            ]
+          },
+          "description": "What a self-managed host runs, when its name does not say, for example { \"git.yourcompany.com\": \"gitlab\" }. GitHub.com, GHE.com, GitLab.com and hosts with github or gitlab in their name are recognised without this."
         }
       }
     },
@@ -199,7 +298,7 @@
     "viewsWelcome": [
       {
         "view": "prflow.prs",
-        "contents": "Sign in to GitHub to list the pull requests awaiting your review.\n[Sign in to GitHub](command:prflow.signIn)\n[Show flow for the current branch](command:prflow.currentBranch)",
+        "contents": "Sign in to list the pull requests awaiting your review.\n[Sign in](command:prflow.signIn)\n[Show flow for the current branch](command:prflow.currentBranch)",
         "when": "prflow.state == signedOut"
       },
       {
@@ -214,7 +313,7 @@
       },
       {
         "view": "prflow.prs",
-        "contents": "Open a folder whose origin remote is on GitHub.\n[Show flow for the current branch](command:prflow.currentBranch)",
+        "contents": "Open a folder whose origin remote is on GitHub or GitLab. For a self-managed host whose name says neither, set [prflow.hosts](command:workbench.action.openSettings?%22prflow.hosts%22).\n[Show flow for the current branch](command:prflow.currentBranch)",
         "when": "prflow.state == noRepo"
       }
     ]

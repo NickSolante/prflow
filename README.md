@@ -8,7 +8,7 @@
 
 A diff lists changes file by file. prflow works out which function, method, class or type each changed line belongs to, links those symbols by the calls and references between them, and groups connected changes into **flows**. Each flow gets a reading order, a dependency graph and a call sequence diagram. Changes that connect to nothing are listed on their own.
 
-It runs on your machine, uses no AI, and comes as a command-line tool and a VS Code extension that reviews on GitHub for you.
+It runs on your machine, uses no AI, and comes as a command-line tool and a VS Code extension that reviews on GitHub or GitLab for you.
 
 **[Try the live demo →](https://nicksolante.github.io/prflow/demo/)** prflow's report for a real Vite pull request, in your browser. Nothing to install.
 
@@ -47,7 +47,9 @@ The **call sequence** shows what can happen when the entry point runs, in source
 
 The VS Code extension lists your pull requests, runs prflow on the one you pick and opens the report beside your code. From the report you can comment on a line, suggest a change, reply to and resolve conversations, approve or request changes. Ticking every symbol in a file marks it **Viewed** on GitHub, and the other way round.
 
-It also brings in what GitHub knows. Failing checks and the lines they point at appear in the header and under the code, the issue the pull request closes is linked, and each file says how often it changed in the past year and by whom:
+Comments work in VS Code's own diff editor too: **Open diff**, press **+** on a changed line, and it joins the same review.
+
+It also brings in what the code host knows. Failing checks and the lines they point at appear in the header and under the code, the issue the pull request closes is linked, and each file says how often it changed in the past year and by whom:
 
 ![The report in VS Code: a failing check shown under the line it points at, the linked issue, and a review with one comment waiting](docs/review.png)
 
@@ -55,9 +57,15 @@ It also brings in what GitHub knows. Failing checks and the lines they point at 
 
 ### What went away
 
+A call the pull request deleted is as easy to miss. When `save()` no longer calls `checkPermission()` and both still exist, prflow says so on `save` and draws the lost call in red.
+
 Deleted functions are easy to miss in a diff. prflow lists every removed symbol with its old code, says whether it moved, and searches the repository for anything that still mentions it:
 
 ![The Removed symbols table: one row open to show the removed line, and one marked possibly still referenced](docs/removed.png)
+
+### What only looks like a change
+
+A symbol whose lines were only reformatted is marked **formatting only**, and can be hidden. A block that moved says where it came from, and where a line was edited, the words that changed are highlighted. When prflow can't be sure that whitespace doesn't matter (Python indentation, YAML, strings), it treats it as a real change.
 
 ### Infrastructure as well as code
 
@@ -75,6 +83,8 @@ YAML and Terraform are read too. A Terraform change names its blocks the way Ter
 | Rust | `.rs` | Functions, methods, structs, enums, traits, modules, constants, macros |
 | Python | `.py` | Functions, methods, classes, module-level assignments |
 | Go | `.go` | Functions, methods, types, interfaces, top-level constants and variables |
+| Java | `.java` | Classes, interfaces, enums, records, methods, constructors, constants |
+| C# | `.cs` | Classes, interfaces, structs, enums, records, methods, constructors, properties, constants |
 | CSS, SCSS, Sass, Less | `.css` `.scss` `.sass` `.less` | Class rules only, linked to the CSS modules that use them |
 | Terraform | `.tf` `.tfvars` | Top-level blocks, named as Terraform refers to them (`aws_s3_bucket.logs`, `data.aws_ami.ubuntu`, `var.region`, `module.vpc`, `local.name`). References between blocks link them into flows, within the same folder |
 | YAML | `.yaml` `.yml` (not `pnpm-lock.yaml`) | Keys in the top two levels, such as `jobs.test` or `services.api`. A file with several documents names each by its `kind` and `metadata.name`, as Kubernetes manifests do. YAML keys are listed but never link into flows |
@@ -96,7 +106,7 @@ Routes come from three places:
 
 | Source | Examples |
 |---|---|
-| Declared in code | Express, Fastify, Hono and Koa (`router.get('/x', handler)`); NestJS (`@Get` with a `@Controller` prefix); FastAPI and Flask (`@app.get`, `@app.route(..., methods=[...])`, with router prefixes in the same file); Go (`net/http`, gin, echo, chi, gorilla); Rust (axum, actix, rocket) |
+| Declared in code | Express, Fastify, Hono and Koa (`router.get('/x', handler)`); NestJS (`@Get` with a `@Controller` prefix); FastAPI and Flask (`@app.get`, `@app.route(..., methods=[...])`, with router prefixes in the same file); Go (`net/http`, gin, echo, chi, gorilla); Rust (axum, actix, rocket); Spring (`@GetMapping` and the rest, with a class prefix); ASP.NET Core (`[HttpGet]` with `[Route]`, and `app.MapGet`) |
 | The file's path | Next.js `app/**/route.ts` and `pages/api/**`, SvelteKit `+server.ts`, Nuxt and Nitro `server/api/**` |
 | An OpenAPI or Swagger spec in the repository | Each operation's `operationId` names its handler, which is matched to a function or method by name |
 
@@ -106,8 +116,9 @@ Routes come from three places:
 
 | | Supported |
 |---|---|
-| VS Code extension | Ready-made builds for Apple Silicon Mac, Intel Mac and Linux (x64). GitHub.com only |
-| Command line | Anywhere Rust builds. Tested on macOS and Linux; Windows is not built or tested |
+| VS Code extension | Builds for Apple Silicon and Intel Macs, Linux (x64 and ARM64) and Windows (x64) |
+| Code hosts | GitHub.com, GitHub Enterprise (GHE.com and Server), GitLab.com and self-managed GitLab. [What differs between them](vscode/README.md#code-hosts) |
+| Command line | Anywhere Rust builds. Tested on macOS and Linux |
 | Output | Interactive HTML, Markdown (GitHub renders its diagrams) and JSON |
 | Editor links in the HTML report | VS Code or Cursor |
 | Exact links | The editor's language server (in the extension), or a SCIP index from `scip-typescript` or `rust-analyzer` |
@@ -118,11 +129,11 @@ Routes come from three places:
 
 The easiest way to use prflow. It lists your pull requests, runs the analysis, shows the report beside your code, and lets you comment, review and mark files Viewed on GitHub from it.
 
-1. Download the `.vsix` for your machine from the [releases page](https://github.com/NickSolante/prflow/releases): `darwin-arm64` (Apple Silicon Mac), `darwin-x64` (Intel Mac) or `linux-x64`.
+1. Download the `.vsix` for your machine from the [releases page](https://github.com/NickSolante/prflow/releases): `darwin-arm64` (Apple Silicon Mac), `darwin-x64` (Intel Mac), `linux-x64`, `linux-arm64` or `win32-x64` (Windows).
 2. Install it:
 
    ```sh
-   code --install-extension prflow-darwin-arm64-0.14.0.vsix
+   code --install-extension prflow-darwin-arm64-0.15.0.vsix
    ```
 
 3. On macOS, the bundled binary is not notarised, so allow it once:
@@ -270,21 +281,22 @@ Most of prflow's choices come from one question: what does a reviewer need to tr
 - **One unchanged step.** Two changes joined through one unchanged function are still one idea, so `--hops 1` links them and shows the joining function greyed. Allowing more would pull half the codebase into every flow.
 - **Flags are leads, not verdicts.** "Possibly still referenced" and "no test refers to it" come from structure alone, so they are worded as things to check, not errors.
 - **Your working copy is yours.** The extension never checks out a branch without asking, and switching to a pull request stashes your changes and can be undone in one click.
-- **Nothing is posted against the wrong code.** If your copy of the branch differs from the pull request on GitHub, line numbers could point at different lines there, so the extension refuses to post and says why.
-- **Merging stays on GitHub.** Approving is part of reviewing; merging is a decision with branch protection, required checks and deploys behind it. After you approve, the extension sends you to GitHub to merge.
+- **Nothing is posted against the wrong code.** If your copy of the branch differs from the pull request, line numbers could point at different lines there, so the extension refuses to post and says why.
+- **Merging stays on the host.** Approving is part of reviewing; merging is a decision with branch protection, required checks and deploys behind it. After you approve, the extension sends you there to merge.
 - **Viewed follows files, ticks follow symbols.** GitHub's Viewed mark is per file, so a file is marked only when every changed symbol in it is ticked, and a symbol whose code changes again is unticked.
 - **Terraform links stay in their folder.** That is how Terraform scopes names: `var.region` in one module has nothing to do with `var.region` in another. YAML keys never link, because a config key doesn't name code the way a function call does.
-- **It stays on your machine.** The command line makes no network requests (except `--scip auto`, which runs the indexer through `npx`). The extension talks only to GitHub's API. There is no telemetry. See [SECURITY.md](SECURITY.md).
-- **The extension is plain JavaScript with no build step**, so what it sends to GitHub can be read in one file.
+- **It stays on your machine.** The command line makes no network requests (except `--scip auto`, which runs the indexer through `npx`). The extension talks only to the API of the host your repository is on. There is no telemetry. See [SECURITY.md](SECURITY.md).
+- **The extension is plain JavaScript with no build step**, so what it sends to your code host can be read in one file, `vscode/hosts.js`.
 
 ## Status
 
 prflow is a personal project, licensed under Apache 2.0. Here is how much each part has been tested:
 
 - **In daily use:** the command line and the VS Code extension, on a TypeScript monorepo, on an Apple Silicon Mac.
-- **Tested on every push:** the analysis, by unit tests and small before-and-after projects in TypeScript, Rust, Python, Go, Terraform and YAML. Other languages have also been run on a few open-source repositories.
-- **Tested only against a stand-in for GitHub:** most of what the extension posts to GitHub, such as reviews, replies, resolving conversations and Viewed marks.
-- **Never run:** Windows (there is no build for it), the example PR-comment workflow in `ci/github-workflow.yml`, and `--scip` with a Rust index.
+- **Tested on every push:** the analysis, by unit tests and small before-and-after projects in TypeScript, Rust, Python, Go, Java, C#, Terraform and YAML. Other languages have also been run on a few open-source repositories.
+- **Tested only against a stand-in:** most of what the extension posts, such as reviews, replies, resolving conversations and Viewed marks. That is all of what it posts to GitLab, and everything it does on GitHub Enterprise. Reading merge requests has been tried on GitLab.com.
+- **Never used by a person:** the Windows and ARM Linux builds, and comments in VS Code's diff editor.
+- **Never run:** `--scip` with a Rust index.
 
 ## Limits
 
@@ -293,8 +305,9 @@ prflow is a personal project, licensed under Apache 2.0. Here is how much each p
 - With name matching, a method call links only when the calling file mentions the type that owns the method. A call through an interface links nowhere.
 - A request links only when its path is written in the code. It doesn't link when the path is joined with `+`, passed in an options object, or prefixed by a router mounted in another file.
 - A Terraform `module` block doesn't link into the module's folder, and nested blocks such as `lifecycle {}` count as part of the block they are in.
-- prflow doesn't check that code or config is valid. Use your compiler, linter or `terraform validate` for that; the extension shows their failures when they run as GitHub checks.
-- Mentions of a removed symbol are found by name, not resolved.
+- prflow doesn't check that code or config is valid. Use your compiler, linter or `terraform validate` for that; the extension shows their failures when they run as GitHub checks (on GitLab, only which jobs failed).
+- Mentions of a removed symbol are found by name, not resolved. So are calls the pull request removed, and only when the caller no longer mentions the name at all.
+- In Java and C#, overloads that can't be told apart, two types with the same name, and C# namespaces give no link.
 - Each changed symbol has at most 400 possible unchanged callers checked, so a very common name can be under-counted.
 - Untracked files are not in `git diff`. Run `git add -N` on them first.
 - The macOS binaries are not signed or notarised, and nothing is on the VS Code Marketplace yet.

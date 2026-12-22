@@ -31,6 +31,9 @@ pub struct Edge {
 
 const MAX_FILE_BYTES: usize = 1_000_000;
 
+/// Methods every Java or C# object has.
+const OBJECT_METHODS: [&str; 6] = ["toString", "equals", "hashCode", "ToString", "Equals", "GetHashCode"];
+
 struct ScipDoc {
     /// (row, column) -> (symbol id, is definition)
     occ: HashMap<(u32, u32), (u32, bool)>,
@@ -298,6 +301,13 @@ fn module_name(path: &str) -> &str {
 }
 
 pub fn is_test_path(path: &str) -> bool {
+    // Java and C# name test classes and test projects in mixed case.
+    let (dirs, file) = path.rsplit_once('/').unwrap_or(("", path));
+    if ["Test.java", "Tests.java", "Test.cs", "Tests.cs"].iter().any(|s| file.ends_with(s))
+        || (file.ends_with(".cs") && dirs.split('/').any(|d| d.ends_with("Tests") || d.ends_with(".Test")))
+    {
+        return true;
+    }
     let lower = path.to_ascii_lowercase();
     let base = lang::basename(&lower);
     [".spec.", ".test.", "_test.", ".e2e."].iter().any(|m| base.contains(m))
@@ -481,7 +491,7 @@ impl Workspace {
                 continue;
             }
             let foreign = !families.is_empty() && !families.contains(&lang.family());
-            let routes_ok = !foreign || (has_requests && matches!(lang, Lang::Rust | Lang::Python | Lang::Go));
+            let routes_ok = !foreign || (has_requests && matches!(lang, Lang::Rust | Lang::Python | Lang::Go | Lang::Java | Lang::CSharp));
             if foreign && !routes_ok && needles.is_empty() {
                 continue;
             }
@@ -606,7 +616,8 @@ impl Workspace {
     /// function or method of that name: in the same file, else in a file the route's file imports,
     /// else anywhere in the language. Otherwise the route links to the code that registers it.
     fn collect_routes(&self) -> Vec<(DefId, String, Vec<String>)> {
-        let wanted: HashSet<&str> = self.files.iter().flat_map(|f| f.routes.iter()).filter_map(|r| r.handler.as_deref()).collect();
+        let bare = |h: &'_ str| h.rsplit('.').next().unwrap_or_default().to_string();
+        let wanted: HashSet<String> = self.files.iter().flat_map(|f| f.routes.iter()).filter_map(|r| r.handler.as_deref()).map(bare).collect();
         let mut by_name: HashMap<&str, Vec<DefId>> = HashMap::new();
         if !wanted.is_empty() {
             for (fi, f) in self.files.iter().enumerate() {
@@ -624,8 +635,15 @@ impl Workspace {
                 if let Some(h) = r.handler.as_deref() {
                     // A named handler that can't be pinned to one definition links nowhere:
                     // pointing at the registering function (often `main`) would be a wrong link.
+                    // C# writes `Type.Method`: only that type's method will do.
+                    let (owner, h) = h.rsplit_once('.').map_or((None, h), |(o, m)| (Some(o), m));
                     let Some(cands) = by_name.get(h) else { continue };
-                    let same_lang: Vec<DefId> = cands.iter().copied().filter(|c| self.files[c.0 as usize].lang.family() == f.lang.family()).collect();
+                    let same_lang: Vec<DefId> = cands
+                        .iter()
+                        .copied()
+                        .filter(|c| self.files[c.0 as usize].lang.family() == f.lang.family())
+                        .filter(|&c| owner.is_none_or(|o| self.def(c).container.as_deref() == Some(o)))
+                        .collect();
                     let local: Vec<DefId> = same_lang.iter().copied().filter(|c| c.0 == fi as u32).collect();
                     let imported: Vec<DefId> =
                         same_lang.iter().copied().filter(|c| c.0 != fi as u32 && f.imports.contains(module_name(self.path(*c)))).collect();
@@ -730,6 +748,9 @@ impl Workspace {
                 }
             })
             .collect();
+        if matches!(file.lang, Lang::Java | Lang::CSharp) {
+            self.narrow_typed(f, r, &mut out);
+        }
         // A Terraform name is local to its folder, the module it is in.
         if file.lang == Lang::Terraform {
             let dir = |p: &str| p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
@@ -755,7 +776,16 @@ impl Workspace {
             let imported: Vec<DefId> = out
                 .iter()
                 .copied()
-                .filter(|&id| id.0 != f && file.imports.contains(module_name(self.path(id))))
+                .filter(|&id| {
+                    let module = module_name(self.path(id));
+                    id.0 != f
+                        && match file.lang {
+                            // Java imports end in the class name; C# `using` names a namespace, not a file.
+                            Lang::Java => file.imports.contains(&format!(".{module};")),
+                            Lang::CSharp => false,
+                            _ => file.imports.contains(module),
+                        }
+                })
                 .collect();
             if !imported.is_empty() {
                 out = imported;
@@ -766,6 +796,95 @@ impl Workspace {
             out.clear();
         }
         out
+    }
+
+    /// What a reference the change removed pointed at, among the symbols of the analysed revision:
+    /// `r` from `old`, resolved as if it were still inside definition `def` of file `f`. Matched by
+    /// name under the usual rules, since an index of the head knows nothing of removed code.
+    pub fn resolve_removed(&mut self, f: u32, def: usize, r: &Ref, old: &ParsedFile) -> Option<DefId> {
+        let mut r = r.clone();
+        r.def = def;
+        // The file's mentions and imports as they were, which is what made the reference resolve.
+        let file = &mut self.files[f as usize];
+        let now = (std::mem::replace(&mut file.idents, old.idents.clone()), std::mem::replace(&mut file.imports, old.imports.clone()));
+        let used_names = self.used_names;
+        let found = self.resolve_name(f, &r);
+        self.used_names = used_names;
+        let file = &mut self.files[f as usize];
+        (file.idents, file.imports) = now;
+        let &to = found.first()?;
+        // A mere mention could be a local of the same name, so it must be in this file or imported.
+        (r.call || to.0 == f || old.imports.contains(module_name(self.path(to)))).then_some(to)
+    }
+
+    /// `name` and every type whose members it can use unqualified.
+    fn related(&self, family: u8, name: &str) -> HashSet<String> {
+        let mut out: HashSet<String> = HashSet::from([name.to_string()]);
+        loop {
+            let more: Vec<String> = self
+                .files
+                .iter()
+                .filter(|f| f.lang.family() == family)
+                .flat_map(|f| f.supers.iter())
+                .filter(|(sub, sup)| out.contains(sub) && !out.contains(sup))
+                .map(|(_, sup)| sup.clone())
+                .collect();
+            if more.is_empty() {
+                return out;
+            }
+            out.extend(more);
+        }
+    }
+
+    /// Java and C# say which type a member belongs to more often than a bare name does, so
+    /// drop the candidates that the reference cannot mean.
+    fn narrow_typed(&self, f: u32, r: &Ref, out: &mut Vec<DefId>) {
+        if out.is_empty() {
+            return;
+        }
+        let file = &self.files[f as usize];
+        let owner = &file.defs[r.def];
+        // The type the reference is written in.
+        let here = if owner.kind.is_type_like() { Some(owner.name.as_str()) } else { owner.container.as_deref() };
+        let qualifier = r.qualifier.as_deref();
+        let parent = matches!(qualifier, Some("super" | "base"));
+        let static_type = qualifier.filter(|q| q.starts_with(char::is_uppercase) || matches!(*q, "string" | "int"));
+        let inherited = |c: &str| {
+            file.imports.lines().any(|l| {
+                (l.starts_with("import static ") || l.contains("using static ")) && l.split(['.', ';', ' ']).any(|part| part == c)
+            })
+        };
+        let family = file.lang.family();
+        let scope = (r.self_recv && r.call).then(|| here.map(|h| self.related(family, h))).flatten().unwrap_or_default();
+        let named = static_type.map(|q| self.related(family, q)).unwrap_or_default();
+        // A call to the caller's own name may be recursion or another overload: not knowable.
+        let sibling = owner.kind == Kind::Method
+            && owner.name == r.name
+            && file.defs.iter().enumerate().any(|(i, d)| i != r.def && d.name == owner.name && d.container == owner.container);
+        if r.self_recv && !parent && sibling {
+            out.clear();
+            return;
+        }
+        out.retain(|&id| {
+            let d = self.def(id);
+            let Some(c) = d.container.as_deref() else {
+                // `Color.Red` is a member of `Color`, never a top-level type called `Red`.
+                return !(r.scoped && !r.call && qualifier.is_some());
+            };
+            match d.kind {
+                Kind::Method if parent => Some(c) != here && scope.contains(c),
+                Kind::Method if r.self_recv => scope.contains(c) || inherited(c),
+                Kind::Method => match static_type {
+                    Some(_) => named.contains(c),
+                    // `repo.save()` inside a class with its own `save` means the other one, and
+                    // every object has `toString`, so its receiver's type is anyone's guess.
+                    None => !(id.0 == f && Some(c) == here) && !OBJECT_METHODS.contains(&r.name.as_str()),
+                },
+                _ if r.scoped && qualifier.is_some() => qualifier == Some(c),
+                Kind::Const => id.0 == f || inherited(c),
+                _ => true,
+            }
+        });
     }
 
     /// Parse every supported file so that reverse lookups see the whole repository.
@@ -874,7 +993,14 @@ impl Workspace {
                 continue;
             }
             for r in file.refs.iter().filter(|r| r.name == name) {
-                let ok = if kind == Kind::Method { r.call && (r.member || r.scoped) } else { !r.member };
+                let ok = match kind {
+                    // A constructor is used where its type is created.
+                    Kind::Method if owner == Some(name) => r.call && !r.member,
+                    Kind::Method => r.call && (r.member || r.scoped),
+                    // A property is read through any object.
+                    Kind::Property => true,
+                    _ => !r.member,
+                };
                 if ok {
                     out.push((file.path.clone(), r.row as usize + 1));
                 }
@@ -927,8 +1053,11 @@ impl Workspace {
                     continue;
                 }
                 let tail = &want[want.len() - route.len()..];
-                let fits = route.iter().zip(tail).all(|(r, w)| r == "*" || w == "*" || r == w);
-                let literal = route.iter().zip(tail).filter(|(r, w)| *r != "*" && r == w).count();
+                // ASP.NET matches paths in any case.
+                let any_case = self.files[handler.0 as usize].lang == Lang::CSharp;
+                let same = |r: &String, w: &String| r == w || (any_case && r.eq_ignore_ascii_case(w));
+                let fits = route.iter().zip(tail).all(|(r, w)| r == "*" || w == "*" || same(r, w));
+                let literal = route.iter().zip(tail).filter(|(r, w)| *r != "*" && same(r, w)).count();
                 if fits && literal > 0 {
                     // A route as long as the request, matching all of it, beats any route matching its tail.
                     let exact = if route.len() == want.len() { 1 << 20 } else { 0 };

@@ -1,0 +1,9 @@
+links: names
+
+isolated:
+  total [function changed] +2 -1 formatting only
+  label [function changed] +1 -1
+  count [function changed] +1 -1 formatting only
+  banner [function changed] +1 -1
+  restock [function changed] +1 -1
+  spread [function changed] +1 -1 formatting only

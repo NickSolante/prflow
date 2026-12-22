@@ -9,7 +9,7 @@ fn indexer(dir: &Path, out: &Path) -> Result<Command> {
     let has = |f: &str| dir.join(f).exists();
     let package_json = std::fs::read_to_string(dir.join("package.json")).unwrap_or_default();
     if has("pnpm-workspace.yaml") || has("tsconfig.json") || has("package.json") {
-        let mut c = Command::new("npx");
+        let mut c = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
         c.args(["--yes", "@sourcegraph/scip-typescript", "index"]);
         if has("pnpm-workspace.yaml") {
             c.arg("--pnpm-workspaces");

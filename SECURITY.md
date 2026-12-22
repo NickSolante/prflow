@@ -16,10 +16,12 @@ Only the latest release gets fixes. prflow is a personal project and has no long
 
 So you know where the risk sits:
 
-- **The VS Code extension** signs in to GitHub through VS Code with the `repo` scope. It reads pull
-  requests, and when you ask it to, it posts comments, reviews, approvals and Viewed marks as you. It
-  talks only to `api.github.com`. It runs `git` and the bundled `prflow` binary in your workspace, and
-  it changes your branch only when you choose to switch to a pull request's branch, after confirming.
+- **The VS Code extension** signs in to GitHub through VS Code with the `repo` scope, or uses an
+  access token you give it for GitLab or GitHub Enterprise, kept in VS Code's secret storage. It
+  reads pull requests, and when you ask it to, it posts comments, reviews, approvals and Viewed
+  marks as you. It talks only to the host your repository's `origin` is on. It runs `git` and the
+  bundled `prflow` binary in your workspace, and it changes your branch only when you choose to
+  switch to a pull request's branch, after confirming.
 - **The `prflow` command** reads your repository through `git` and makes no network requests of its own.
   The exception is `--scip auto`, which builds a code index with `npx --yes @sourcegraph/scip-typescript`
   (which npm may download) or `rust-analyzer`.

@@ -1,0 +1,34 @@
+links: names
+
+flow 1: listOrders
+  1. listOrders [function changed] +1 -0
+  2. OrderEndpoints.List [method changed] +1 -1
+  listOrders calls OrderEndpoints.List via GET /api/orders at 3
+  sequence from listOrders:
+      participant caller as Caller
+      participant p0 as api.ts
+      participant p1 as OrderEndpoints
+      caller->>p0: listOrders() [changed]
+      p0->>p1: GET /api/orders [changed]
+
+flow 2: fetchUser
+  1. fetchUser [function changed] +1 -3
+  2. UsersController.Show [method changed] +1 -1
+  fetchUser calls UsersController.Show via GET /api/Users/:param at 1
+  sequence from fetchUser:
+      participant caller as Caller
+      participant p0 as api.ts
+      participant p1 as UsersController
+      caller->>p0: fetchUser() [changed]
+      p0->>p1: GET /api/Users/:param [changed]
+
+flow 3: createUser
+  1. createUser [function changed] +1 -0
+  2. UsersController.Create [method changed] +1 -1
+  createUser calls UsersController.Create via POST /api/Users at 2
+  sequence from createUser:
+      participant caller as Caller
+      participant p0 as api.ts
+      participant p1 as UsersController
+      caller->>p0: createUser() [changed]
+      p0->>p1: POST /api/Users [changed]

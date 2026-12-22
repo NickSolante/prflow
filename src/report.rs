@@ -13,6 +13,8 @@ pub struct Change {
     pub added: usize,
     pub removed: usize,
     pub new: bool,
+    /// Every hunk in it only reformats.
+    pub formatting_only: bool,
 }
 
 /// Source of a symbol, for showing it next to the diagrams.
@@ -26,12 +28,53 @@ pub struct Code {
     /// Lines the PR removed, shown before the line number they sat above.
     pub removed: Vec<RemovedBlock>,
     pub truncated: bool,
+    /// Added lines that the PR moved here from elsewhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved_from: Vec<MovedFrom>,
+}
+
+/// `count` lines from line `line` of the head file were at `file`:`from_line` at the base.
+#[derive(Serialize, Clone)]
+pub struct MovedFrom {
+    pub line: usize,
+    pub count: usize,
+    pub file: String,
+    pub from_line: usize,
+}
+
+/// `count` removed lines, from `offset` within their block, are now at `file`:`line`.
+#[derive(Serialize, Clone)]
+pub struct MovedTo {
+    pub offset: usize,
+    pub count: usize,
+    pub file: String,
+    pub line: usize,
+}
+
+/// A reference the PR deleted between two symbols that both still exist.
+#[derive(Serialize, Clone)]
+pub struct RemovedLink {
+    pub name: String,
+    /// Where the target is at the head.
+    pub file: String,
+    pub line: usize,
+    /// Line of the reference at the base.
+    pub was_line: usize,
+    pub call: bool,
+    #[serde(skip)]
+    pub to: DefId,
 }
 
 #[derive(Serialize, Clone)]
 pub struct RemovedBlock {
     pub before: usize,
     pub lines: Vec<String>,
+    /// How many lines replaced them, starting at line `before`.
+    pub added: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved_to: Vec<MovedTo>,
+    #[serde(skip)]
+    pub old_start: usize,
     /// True when nothing replaced the removed lines.
     #[serde(skip)]
     pub pure: bool,
@@ -67,6 +110,7 @@ pub struct Notes {
     pub callers_total: usize,
     pub signature: Option<SigChange>,
     pub flags: Vec<Flag>,
+    pub removed_links: Vec<RemovedLink>,
 }
 
 pub type Callers = HashMap<DefId, Notes>;
@@ -116,6 +160,10 @@ pub struct Sym {
     pub signature: Option<SigChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<Flag>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub formatting_only: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_links: Vec<RemovedLink>,
 }
 
 #[derive(Serialize)]
@@ -256,6 +304,8 @@ pub fn sym(ws: &Workspace, changes: &HashMap<DefId, Change>, callers: &Callers, 
         callers_total: notes.callers_total,
         signature: notes.signature,
         flags: notes.flags,
+        formatting_only: c.formatting_only,
+        removed_links: notes.removed_links,
     }
 }
 
@@ -266,6 +316,7 @@ pub fn attach_code(
     ws: &mut Workspace,
     added: &HashMap<String, HashSet<usize>>,
     removed: &HashMap<String, Vec<RemovedBlock>>,
+    moved: &HashMap<String, Vec<MovedFrom>>,
     syms: &mut [Sym],
 ) {
     let mut cache: HashMap<String, Option<Vec<String>>> = HashMap::new();
@@ -283,7 +334,19 @@ pub fn attach_code(
             .unwrap_or_default();
         let removed = removed
             .get(&s.file)
-            .map(|blocks| blocks.iter().filter(|b| (b.before > s.line || (!b.pure && b.before == s.line)) && b.before <= shown_end).cloned().collect())
+            .map(|blocks| {
+                // A deletion just past the end is shown only when it took a call of this symbol's with it.
+                let lost = |b: &RemovedBlock| s.removed_links.iter().any(|l| (b.old_start..b.old_start + b.lines.len()).contains(&l.was_line));
+                blocks
+                    .iter()
+                    .filter(|b| (b.before > s.line || (!b.pure && b.before == s.line)) && (b.before <= shown_end || (shown_end == end && b.before == end + 1 && lost(b))))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let moved_from = moved
+            .get(&s.file)
+            .map(|m| m.iter().filter(|m| m.line <= shown_end && m.line + m.count > s.line).cloned().collect())
             .unwrap_or_default();
         s.code = Some(Code {
             start: s.line,
@@ -291,11 +354,21 @@ pub fn attach_code(
             changed,
             removed,
             truncated: shown_end < end,
+            moved_from,
         });
     }
 }
 
 const MAX_SEQUENCES: usize = 4;
+
+/// (from, to, is call) for each removed link whose two ends are both in the flow.
+fn removed_arrows(symbols: &[Sym], index: &HashMap<DefId, usize>) -> Vec<(usize, usize, bool)> {
+    symbols
+        .iter()
+        .enumerate()
+        .flat_map(|(f, s)| s.removed_links.iter().filter_map(move |l| index.get(&l.to).map(|&t| (f, t, l.call))))
+        .collect()
+}
 
 pub fn flow(
     ws: &Workspace,
@@ -353,6 +426,11 @@ pub fn flow(
                 let _ = writeln!(chart, "  n{f} {arrow} n{t}");
             }
         }
+    }
+    // Calls the PR removed, drawn last so the links can be coloured by position.
+    for (link, (f, t, call)) in (pairs.len()..).zip(removed_arrows(&symbols, &index)) {
+        let _ = writeln!(chart, "  n{f} -.->|\"{}\"| n{t}", if call { "no longer calls" } else { "no longer uses" });
+        let _ = writeln!(chart, "  linkStyle {link} stroke:#e03131,color:#e03131");
     }
     chart.push_str("  classDef new fill:#d3f9d8,stroke:#2b8a3e,color:#000\n");
     chart.push_str("  classDef changed fill:#fff3bf,stroke:#e67700,color:#000\n");
@@ -440,6 +518,12 @@ fn callers_line(s: &Sym) -> Option<String> {
     Some(format!("Also used by unchanged code: {}{more}", list.join(", ")))
 }
 
+fn removed_link_line(l: &RemovedLink) -> String {
+    format!("No longer {} `{}` (`{}:{}`)", if l.call { "calls" } else { "uses" }, l.name, l.file, l.line)
+}
+
+const FORMATTING: &str = " · formatting only";
+
 fn delta(added: usize, removed: usize) -> String {
     format!("+{added} −{removed}")
 }
@@ -494,14 +578,18 @@ pub fn markdown(r: &Report) -> String {
             } else {
                 let _ = writeln!(
                     o,
-                    "{}. `{}` · {} · `{}` · {} ({})",
+                    "{}. `{}` · {} · `{}` · {} ({}){}",
                     n + 1,
                     s.name,
                     kind(s.kind),
                     location(s),
                     s.status,
-                    delta(s.added, s.removed)
+                    delta(s.added, s.removed),
+                    if s.formatting_only { FORMATTING } else { "" }
                 );
+                for l in &s.removed_links {
+                    let _ = writeln!(o, "   - {}", removed_link_line(l));
+                }
                 for flag in &s.flags {
                     let _ = writeln!(o, "   - {}{}", if flag.level == "warn" { "**Check:** " } else { "" }, flag.text);
                 }
@@ -521,7 +609,8 @@ pub fn markdown(r: &Report) -> String {
             let list: Vec<String> = f.run_tests.iter().map(|t| format!("`{t}`")).collect();
             let _ = writeln!(o, "\n**Tests to run for this flow:** {}", list.join(", "));
         }
-        let _ = writeln!(o, "\n**Dependencies** (solid = calls, dotted = uses; green = new, yellow = changed, grey = unchanged)\n");
+        let gone = if f.flowchart.contains("linkStyle") { ", red dotted = removed by this PR" } else { "" };
+        let _ = writeln!(o, "\n**Dependencies** (solid = calls, dotted = uses{gone}; green = new, yellow = changed, grey = unchanged)\n");
         let _ = writeln!(o, "```mermaid\n{}```\n", f.flowchart);
         for s in &f.sequences {
             let _ = writeln!(o, "**Call sequence from `{}`** (static: what can happen, in source order)\n", s.entry);
@@ -537,7 +626,11 @@ pub fn markdown(r: &Report) -> String {
             for flag in &s.flags {
                 used.push_str(&format!("<br>{}{}", if flag.level == "warn" { "**Check:** " } else { "" }, flag.text));
             }
-            let _ = writeln!(o, "| `{}` | {} | `{}` | {} ({}){used} |", s.name, kind(s.kind), location(s), s.status, delta(s.added, s.removed));
+            for l in &s.removed_links {
+                used.push_str(&format!("<br>{}", removed_link_line(l)));
+            }
+            let fmt = if s.formatting_only { FORMATTING } else { "" };
+            let _ = writeln!(o, "| `{}` | {} | `{}` | {} ({}){fmt}{used} |", s.name, kind(s.kind), location(s), s.status, delta(s.added, s.removed));
         }
         o.push('\n');
     }
@@ -560,7 +653,8 @@ pub fn markdown(r: &Report) -> String {
     if !r.tests.is_empty() {
         let _ = writeln!(o, "## Changed tests\n\n| Symbol | Location | Change |\n|---|---|---|");
         for s in &r.tests {
-            let _ = writeln!(o, "| `{}` | `{}` | {} ({}) |", s.name, location(s), s.status, delta(s.added, s.removed));
+            let fmt = if s.formatting_only { FORMATTING } else { "" };
+            let _ = writeln!(o, "| `{}` | `{}` | {} ({}){fmt} |", s.name, location(s), s.status, delta(s.added, s.removed));
         }
         o.push('\n');
     }
@@ -599,6 +693,7 @@ fn kind(k: Kind) -> &'static str {
         Kind::Style => "style rule",
         Kind::Key => "YAML key",
         Kind::Block => "Terraform block",
+        Kind::Property => "property",
     }
 }
 

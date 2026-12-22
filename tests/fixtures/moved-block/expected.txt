@@ -1,0 +1,16 @@
+links: names
+
+flow 1: checkout
+  1. checkout [function changed] +1 -4
+  2. price [function new] +6 -0
+  checkout calls price at 5
+  sequence from checkout:
+      participant caller as Caller
+      participant p0 as checkout.ts
+      participant p1 as price.ts
+      caller->>p0: checkout() [changed]
+      p0->>p1: price() [new]
+
+moved blocks:
+  in checkout.ts: removed lines moved to price.ts:2, 3 lines
+  price.ts:2 moved from checkout.ts:3, 3 lines

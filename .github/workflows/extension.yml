@@ -1,6 +1,6 @@
 # Tests prflow, then builds the VS Code extension with the prflow binary bundled, once per
 # kind of machine. Each run keeps the .vsix files as artifacts; pushing a tag such as
-# v0.14.0 also publishes them on a GitHub release.
+# v0.15.0 also publishes them on a GitHub release.
 name: Extension
 
 on:
@@ -19,15 +19,28 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
+      # The fixtures are compared byte for byte, so Windows must not change their line endings.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run the Rust tests
         run: cargo test --release --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Check the extension parses
-        run: node --check vscode/extension.js
+        run: node --check vscode/extension.js && node --check vscode/diffComments.js
+        shell: bash
+      - name: Test the code hosts
+        run: node --test vscode/test/hosts.test.js
 
   package:
     needs: test
@@ -42,6 +55,8 @@ jobs:
           - { target: darwin-arm64, rust: aarch64-apple-darwin, os: macos-latest }
           - { target: darwin-x64, rust: x86_64-apple-darwin, os: macos-latest }
           - { target: linux-x64, rust: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: linux-arm64, rust: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: win32-x64, rust: x86_64-pc-windows-msvc, os: windows-latest }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -52,14 +67,17 @@ jobs:
           key: ${{ matrix.rust }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Build prflow
         run: cargo build --release --locked --target ${{ matrix.rust }}
       - name: Bundle the binary
+        shell: bash
         run: |
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           mkdir -p vscode/bin
-          cp "target/${{ matrix.rust }}/release/prflow" "vscode/bin/prflow-${{ matrix.target }}"
-          chmod 755 "vscode/bin/prflow-${{ matrix.target }}"
+          cp "target/${{ matrix.rust }}/release/prflow$exe" "vscode/bin/prflow-${{ matrix.target }}$exe"
+          chmod 755 "vscode/bin/prflow-${{ matrix.target }}$exe"
       - name: Package the extension
         working-directory: vscode
         run: npx --yes @vscode/vsce package --target ${{ matrix.target }}
