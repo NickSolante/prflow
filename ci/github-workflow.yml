@@ -1,5 +1,7 @@
-# Example: post the prflow report as a comment on every pull request.
-# Copy to .github/workflows/prflow.yml and set PRFLOW_REPO to wherever you host prflow.
+# Posts prflow's summary of each pull request as a comment, and keeps the
+# interactive HTML report as a build artifact.
+# Copy to .github/workflows/prflow.yml. No Rust needed: the binary comes from
+# the Linux extension package in prflow's latest release.
 name: PR flow
 
 on:
@@ -10,9 +12,6 @@ permissions:
   contents: read
   pull-requests: write
 
-env:
-  PRFLOW_REPO: https://github.com/NickSolante/prflow
-
 jobs:
   flow:
     runs-on: ubuntu-latest
@@ -21,28 +20,36 @@ jobs:
         with:
           fetch-depth: 0   # prflow needs the merge base
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/prflow
-            ~/.cargo/registry
-          key: prflow-${{ runner.os }}
-
       - name: Install prflow
-        run: command -v prflow || cargo install --git "$PRFLOW_REPO" --locked
-
-      - name: Generate report
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          prflow --base "origin/${{ github.base_ref }}" --head HEAD -o flow.md
+          gh release download -R NickSolante/prflow -p 'prflow-linux-x64-*.vsix' -O prflow.vsix
+          unzip -p prflow.vsix extension/bin/prflow-linux-x64 > "$RUNNER_TEMP/prflow"
+          chmod +x "$RUNNER_TEMP/prflow"
+          rm prflow.vsix
+
+      - name: Generate the report
+        run: |
+          base="origin/${{ github.base_ref }}"
+          "$RUNNER_TEMP/prflow" --base "$base" --head HEAD --format html --editor none -o flow.html
+          "$RUNNER_TEMP/prflow" --base "$base" --head HEAD -o flow.md
           # GitHub rejects comments over 65,536 characters.
           if [ "$(wc -c < flow.md)" -gt 60000 ]; then
             head -c 60000 flow.md > flow.cut && mv flow.cut flow.md
-            printf '\n\n_Report truncated. Run prflow locally for the full version._\n' >> flow.md
+            printf '\n\n_Report truncated._\n' >> flow.md
           fi
+          printf '\n\n[Interactive report](%s): download **prflow-report** from this run.\n' \
+            "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> flow.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prflow-report
+          path: flow.html
 
       - name: Post or update the comment
+        # A pull request from a fork gets a read-only token and can't comment.
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: marocchino/sticky-pull-request-comment@v2
         with:
           header: prflow
