@@ -22,7 +22,7 @@ The easiest way to use prflow. It lists your pull requests, runs the analysis, s
 2. Install it:
 
    ```sh
-   code --install-extension prflow-darwin-arm64-0.13.1.vsix
+   code --install-extension prflow-darwin-arm64-0.14.0.vsix
    ```
 
 3. On macOS, the bundled binary is not notarised, so allow it once:

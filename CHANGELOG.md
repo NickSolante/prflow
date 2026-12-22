@@ -2,7 +2,7 @@
 
 Each release's notes on GitHub are its section here. Add a section for the new version before tagging it; the release fails without one.
 
-## Unreleased
+## 0.14.0
 
 - **YAML files are read.** A change to a GitHub workflow, docker-compose file, Kubernetes manifest or other YAML config now names the key it is in, such as `jobs.test`, `services.api` or `Deployment/api.spec`. Before, it only showed line counts under Other files. A key that was removed is listed under Removed symbols with its old lines. Lockfiles (`pnpm-lock.yaml`) still go under Other files.
 - **Terraform files are read.** Each block in a `.tf` file is a change of its own, named the way Terraform refers to it: `aws_s3_bucket.logs`, `var.region`, `module.vpc`, `local.name`. References such as `local.name` or `aws_s3_bucket.logs.arn` link blocks into flows, so a changed variable sits with the resources that use it. Links stay within a folder, as Terraform modules do. prflow does not check that Terraform is valid; use `terraform validate` for that.

@@ -107,7 +107,7 @@ To make a `.vsix` that works on its own:
 This builds prflow for the machine you run it on, bundles it, and writes `prflow-<platform>-<version>.vsix`. Anyone on the same kind of machine (for example another Apple Silicon Mac) can install that one file and needs neither Rust nor a separate prflow install:
 
 ```sh
-code --install-extension prflow-darwin-arm64-0.13.1.vsix
+code --install-extension prflow-darwin-arm64-0.14.0.vsix
 ```
 
 Ready-made `.vsix` files for Apple Silicon and Intel Macs and for Linux are on the GitHub releases page.
