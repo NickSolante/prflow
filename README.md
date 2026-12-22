@@ -1,16 +1,116 @@
 # prflow
 
-Shows how the changes in a pull request connect.
+[![Release](https://img.shields.io/github/v/release/NickSolante/prflow)](https://github.com/NickSolante/prflow/releases)
+[![CI](https://github.com/NickSolante/prflow/actions/workflows/extension.yml/badge.svg)](https://github.com/NickSolante/prflow/actions/workflows/extension.yml)
+[![License](https://img.shields.io/github/license/NickSolante/prflow)](LICENSE)
 
-A diff lists changes file by file. prflow works out which function, method, class or type each changed line belongs to, links those symbols by the calls and references between them, and groups connected changes into **flows**. Each flow gets a reading order, a dependency graph and a call sequence diagram, so you can review a change in the order it runs rather than the order the files sort in. Changes that connect to nothing are listed on their own.
+**Review a pull request in the order the code runs, not the order the files sort in.**
+
+A diff lists changes file by file. prflow works out which function, method, class or type each changed line belongs to, links those symbols by the calls and references between them, and groups connected changes into **flows**. Each flow gets a reading order, a dependency graph and a call sequence diagram. Changes that connect to nothing are listed on their own.
+
+It runs on your machine, uses no AI, and comes as a command-line tool and a VS Code extension that reviews on GitHub for you.
+
+**[Try the live demo →](https://nicksolante.github.io/prflow/demo/)** prflow's report for a real Vite pull request, in your browser. Nothing to install.
+
+[![prflow on a Vite pull request: following a link to a helper, ticking a symbol, and the dependency graph where six changed functions in six files lead to one new helper](docs/demo.gif)](https://nicksolante.github.io/prflow/demo/)
+
+*[vitejs/vite#24107](https://github.com/vitejs/vite/pull/24107) touches seven files, but it is one idea: a new helper and the six places that now call it.*
+
+**Contents:** [Why](#why-prflow) · [A tour](#a-tour) · [What's supported](#whats-supported) · [Get it](#get-it) · [Use](#use) · [What the report shows](#what-the-report-shows) · [How links are found](#how-links-are-found) · [Why it works this way](#why-it-works-this-way) · [Status](#status) · [Limits](#limits) · [Development](#development)
+
+## Why prflow
+
+Reviewing a pull request means rebuilding, in your head, what the author already knew: which change is the entry point, what it calls, and which of the twenty files are one idea and which are three. GitHub sorts files alphabetically, so a controller, the service it calls and the helper that service needs can sit pages apart, and the reviewer pieces them back together by scrolling.
+
+prflow does that piecing together before you start:
+
+- **It finds the story.** Changes that call or use each other become one flow, read from the entry point down. A PR that is really three changes shows up as three flows.
+- **It shows the edges.** Unchanged code that calls something the PR changed is listed, because that is where a change breaks something the diff doesn't show.
+- **It keeps you honest.** Tick each symbol as you review it. New commits untick what they touched, so "what changed since I last looked" is always one click away.
+- **It doesn't guess.** Links come from the code's structure, never from a model. The same PR gives the same report every time, and when prflow can't tell, it leaves a link out and says so.
+
+## A tour
+
+### Every flow, three ways
 
 ![A prflow report: the changed symbols of one flow in reading order, with the selected symbol's code beside them](docs/report.png)
 
-*One flow of the interactive report. Selecting a symbol shows its code, what it calls and what calls it.*
+The **reading order** lists a flow's symbols callers-first. The **dependency graph** shows the same flow as boxes and arrows, and greys out unchanged code that joins two changes:
 
-![The dependency view of the same flow, centred on the selected symbol](docs/dependencies.png)
+![The dependency view of a flow, centred on the selected symbol](docs/dependencies.png)
 
-*The same flow as a dependency graph around the selected symbol.*
+The **call sequence** shows what can happen when the entry point runs, in source order. Calls inside `if` and loop bodies are wrapped in `alt`, `opt` and `loop` blocks labelled with the condition, so the branches are visible at a glance:
+
+![A call sequence diagram: a loop over users with an alt block for the invite code](docs/sequence.png)
+
+### Review without leaving your editor
+
+The VS Code extension lists your pull requests, runs prflow on the one you pick and opens the report beside your code. From the report you can comment on a line, suggest a change, reply to and resolve conversations, approve or request changes. Ticking every symbol in a file marks it **Viewed** on GitHub, and the other way round.
+
+It also brings in what GitHub knows. Failing checks and the lines they point at appear in the header and under the code, the issue the pull request closes is linked, and each file says how often it changed in the past year and by whom:
+
+![The report in VS Code: a failing check shown under the line it points at, the linked issue, and a review with one comment waiting](docs/review.png)
+
+*A made-up pull request: the failing test appears under the line it points at, and a comment waits in the review until it is submitted.*
+
+### What went away
+
+Deleted functions are easy to miss in a diff. prflow lists every removed symbol with its old code, says whether it moved, and searches the repository for anything that still mentions it:
+
+![The Removed symbols table: one row open to show the removed line, and one marked possibly still referenced](docs/removed.png)
+
+### Infrastructure as well as code
+
+YAML and Terraform are read too. A Terraform change names its blocks the way Terraform does, and references between blocks link them into flows, so a new variable sits with the resources that use it:
+
+![A Terraform flow: an output uses a bucket, which uses two locals that use a new variable](docs/terraform.png)
+
+## What's supported
+
+### Languages
+
+| Language | Files | What is read |
+|---|---|---|
+| TypeScript, JavaScript | `.ts` `.tsx` `.mts` `.cts` `.js` `.jsx` `.mjs` `.cjs` | Functions, methods, classes, interfaces, types, enums, namespaces, module-level constants |
+| Rust | `.rs` | Functions, methods, structs, enums, traits, modules, constants, macros |
+| Python | `.py` | Functions, methods, classes, module-level assignments |
+| Go | `.go` | Functions, methods, types, interfaces, top-level constants and variables |
+| CSS, SCSS, Sass, Less | `.css` `.scss` `.sass` `.less` | Class rules only, linked to the CSS modules that use them |
+| Terraform | `.tf` `.tfvars` | Top-level blocks, named as Terraform refers to them (`aws_s3_bucket.logs`, `data.aws_ami.ubuntu`, `var.region`, `module.vpc`, `local.name`). References between blocks link them into flows, within the same folder |
+| YAML | `.yaml` `.yml` (not `pnpm-lock.yaml`) | Keys in the top two levels, such as `jobs.test` or `services.api`. A file with several documents names each by its `kind` and `metadata.name`, as Kubernetes manifests do. YAML keys are listed but never link into flows |
+| OpenAPI, Swagger | `openapi.*`, `swagger.*`, `*.openapi.*` (JSON or YAML) | Operations, used to link requests to their handlers |
+
+Files in other languages are listed under **Other files** with their line counts and an **Open diff** link.
+
+### Links beyond calls
+
+Some code is connected by strings, not by calls. prflow links these cases:
+
+- **HTTP requests to route handlers.** A request whose path is a string or template literal, such as `` fetch(`/api/users/${id}`) `` or `api.post('/users', body)`, links to the handler for that method and path. This works across languages, so a TypeScript frontend can reach a Go, Python or Rust backend. Requests that don't link are listed with the reason: URL built at runtime, no matching route, or several routes match.
+- **Events, queue jobs and messages.** `emit('user.created')` links to `@OnEvent('user.created')`, `queue.add('send-email')` to `@Process('send-email')`, and `send` or `emit` to `@MessagePattern` and `@EventPattern`.
+- **Migrations to entities.** A table named in a migration's SQL links to the entity mapped to that table.
+- **CSS modules.** `styles.tile` links to the `.tile` rule in the stylesheet imported as `styles`.
+- **Terraform references.** `var.region`, `local.name`, `module.vpc` and `aws_s3_bucket.logs.arn` link to the block they name.
+
+Routes come from three places:
+
+| Source | Examples |
+|---|---|
+| Declared in code | Express, Fastify, Hono and Koa (`router.get('/x', handler)`); NestJS (`@Get` with a `@Controller` prefix); FastAPI and Flask (`@app.get`, `@app.route(..., methods=[...])`, with router prefixes in the same file); Go (`net/http`, gin, echo, chi, gorilla); Rust (axum, actix, rocket) |
+| The file's path | Next.js `app/**/route.ts` and `pages/api/**`, SvelteKit `+server.ts`, Nuxt and Nitro `server/api/**` |
+| An OpenAPI or Swagger spec in the repository | Each operation's `operationId` names its handler, which is matched to a function or method by name |
+
+`router.get('/x', h)` and `client.get('/x', options)` look the same, so a call counts as a route only when it is passed a handler function. When prflow is unsure, it treats the call as a request.
+
+### Where it runs
+
+| | Supported |
+|---|---|
+| VS Code extension | Ready-made builds for Apple Silicon Mac, Intel Mac and Linux (x64). GitHub.com only |
+| Command line | Anywhere Rust builds. Tested on macOS and Linux; Windows is not built or tested |
+| Output | Interactive HTML, Markdown (GitHub renders its diagrams) and JSON |
+| Editor links in the HTML report | VS Code or Cursor |
+| Exact links | The editor's language server (in the extension), or a SCIP index from `scip-typescript` or `rust-analyzer` |
 
 ## Get it
 
@@ -31,7 +131,7 @@ The easiest way to use prflow. It lists your pull requests, runs the analysis, s
    xattr -dr com.apple.quarantine ~/.vscode/extensions/*prflow*/bin
    ```
 
-The binary is bundled, so you don't need Rust. See [vscode/README.md](vscode/README.md) for what the extension does.
+The binary is bundled, so you don't need Rust. See [vscode/README.md](vscode/README.md) for everything the extension does.
 
 ### Command line
 
@@ -107,17 +207,23 @@ For each flow:
 
 - **Reading order.** Starts from the entry points, the symbols nothing else in the flow uses, and follows calls in source order.
 - **Dependency graph.** Shows the whole flow, the selected symbol and its neighbours, or one box per file. Unchanged symbols that join two changes appear greyed.
-- **Sequence diagram.** Shows the calls that can happen, in source order. Calls inside `if` and loop bodies are wrapped in `alt`, `opt` and `loop` blocks labelled with the condition.
-- **Outside this PR.** Lists unchanged code that calls a changed symbol. This is where a change can break something the diff doesn't show.
+- **Sequence diagram.** Shows the calls that can happen, in source order, with `alt`, `opt` and `loop` blocks for branches and loops.
+- **Outside this PR.** Lists unchanged code that calls a changed symbol.
 - **Tests to run.** Lists the test files that refer directly to a changed symbol, whether or not the PR touched them. Each opens at the line where it first refers to the change (in JSON, `test_lines`).
 
 Each symbol can carry flags. These are leads worked out from the structure of the code alone:
 
 - **Signature changed.** The parameters or return type differ from the base. If code outside the PR calls the symbol, the flag says how many of those callers were not updated.
 - **No test refers to it.** Code outside the PR uses the symbol, but no test does.
-- **Removed.** The symbol was deleted. If something with the same name was added elsewhere, it is marked as moved. If its name still appears in the repository, it is marked "possibly still referenced".
+- **Removed.** The symbol was deleted. If something with the same name was added elsewhere, it is marked as moved. If its name still appears in the repository, it is marked "possibly still referenced". Its old code folds open under it.
 
-The HTML report is a single page. Click any symbol to see its code with the changed lines highlighted. Removed lines appear in red, and links lead to the other symbols in the flow. Tick boxes track what you have reviewed. Use `j` and `k` to move, `n` to go to the next unreviewed symbol and `x` to tick. Following a name out of the code panel adds a Back button (or press `b`), and a symbol's code reopens where you left it. In a large symbol, unchanged stretches fold away (open them whole or 20 lines at a time), and `]` and `[` step between its changes. Line numbers open the file in your editor. Each flow folds away under its heading, and **Full window** opens a diagram across the whole window, where you can drag to move around and pinch or Ctrl/⌘-scroll to zoom.
+Also on the page:
+
+- **Other files.** Files prflow doesn't read (JSON, Markdown, images, lockfiles), with their line counts, an **Open diff** link in VS Code, and the removed lines of a file that only lost code.
+- **Unlinked requests.** Requests that matched no route, with the reason.
+- **In the extension:** failing checks and the lines they point at, linked issues, file history, the pull request's description and conversations, and your review.
+
+The HTML report is a single page. Click any symbol to see its code with the changed lines highlighted and removed lines in red; names at the end of a line jump to that symbol. Tick boxes track what you have reviewed. Use `j` and `k` to move, `n` to go to the next unreviewed symbol, `x` to tick and `b` to go back. In a large symbol, unchanged stretches fold away (open them whole or 20 lines at a time), and `]` and `[` step between its changes. Line numbers open the file in your editor. Each flow folds away under its heading, and **Full window** opens a diagram across the whole window, where you can drag to move around and pinch or Ctrl/⌘-scroll to zoom.
 
 ## How links are found
 
@@ -154,45 +260,29 @@ With `--links`, name matching is not used at all. Adding `--format html -o repor
 
 </details>
 
-### Links beyond calls
+## Why it works this way
 
-Some code is connected by strings, not by calls. prflow links these cases:
+Most of prflow's choices come from one question: what does a reviewer need to trust the page in front of them?
 
-- **HTTP requests to route handlers.** A request whose path is a string or template literal, such as `` fetch(`/api/users/${id}`) `` or `api.post('/users', body)`, links to the handler for that method and path. This works across languages, so a TypeScript frontend can reach a Go, Python or Rust backend. If more than one route fits equally well, nothing is linked. Requests that don't link are listed in the report with the reason: URL built at runtime, no matching route, or several routes match.
-- **Events, queue jobs and messages.** `emit('user.created')` links to `@OnEvent('user.created')`, `queue.add('send-email')` to `@Process('send-email')`, and `send` or `emit` to `@MessagePattern` and `@EventPattern`.
-- **Migrations to entities.** A table named in a migration's SQL links to the entity mapped to that table.
-- **CSS modules.** `styles.tile` links to the `.tile` rule in the stylesheet imported as `styles`.
-
-Routes come from three places:
-
-| Source | Examples |
-|---|---|
-| Declared in code | Express, Fastify, Hono and Koa (`router.get('/x', handler)`); NestJS (`@Get` with a `@Controller` prefix); FastAPI and Flask (`@app.get`, `@app.route(..., methods=[...])`, with router prefixes in the same file); Go (`net/http`, gin, echo, chi, gorilla); Rust (axum, actix, rocket) |
-| The file's path | Next.js `app/**/route.ts` and `pages/api/**`, SvelteKit `+server.ts`, Nuxt and Nitro `server/api/**` |
-| An OpenAPI or Swagger spec in the repository | Each operation's `operationId` names its handler, which is matched to a function or method by name |
-
-`router.get('/x', h)` and `client.get('/x', options)` look the same, so a call counts as a route only when it is passed a handler function. When prflow is unsure, it treats the call as a request.
-
-## Languages
-
-| Language | Files | What is read |
-|---|---|---|
-| TypeScript, JavaScript | `.ts` `.tsx` `.mts` `.cts` `.js` `.jsx` `.mjs` `.cjs` | Functions, methods, classes, interfaces, types, enums, namespaces, module-level constants |
-| Rust | `.rs` | Functions, methods, structs, enums, traits, modules, constants, macros |
-| Python | `.py` | Functions, methods, classes, module-level assignments |
-| Go | `.go` | Functions, methods, types, interfaces, top-level constants and variables |
-| CSS, SCSS, Sass, Less | `.css` `.scss` `.sass` `.less` | Class rules only |
-| YAML | `.yaml` `.yml` (not `pnpm-lock.yaml`) | Keys in the top two levels, such as `jobs.test` or `services.api`. A file with several documents names each by its `kind` and `metadata.name`. YAML keys never link into flows. |
-| Terraform | `.tf` `.tfvars` | Top-level blocks, named as Terraform refers to them (`aws_s3_bucket.logs`, `data.aws_ami.ubuntu`, `var.region`, `module.vpc`, `local.name`). References between blocks link them into flows, within the same folder only. |
-
-Files in other languages are listed under "Other files" with their line counts.
+- **No AI.** A model can summarise a diff, but it can't tell you which of its arrows are real. prflow's links come from definitions and references, so every arrow can be followed to a line of code, and the same PR always gives the same report.
+- **A missing link beats a wrong one.** When a name matches two definitions, prflow links neither. A reviewer can spot a gap; a confident wrong arrow sends them reading the wrong code. The header always says how links were found, so you know how much to trust them.
+- **Callers first.** The reading order starts where the change is entered (a route, a command, a public method) and works down, so you see *why* a helper changed before *how*. `--order bottom-up` flips it for people who prefer to build up from the leaves.
+- **One unchanged step.** Two changes joined through one unchanged function are still one idea, so `--hops 1` links them and shows the joining function greyed. Allowing more would pull half the codebase into every flow.
+- **Flags are leads, not verdicts.** "Possibly still referenced" and "no test refers to it" come from structure alone, so they are worded as things to check, not errors.
+- **Your working copy is yours.** The extension never checks out a branch without asking, and switching to a pull request stashes your changes and can be undone in one click.
+- **Nothing is posted against the wrong code.** If your copy of the branch differs from the pull request on GitHub, line numbers could point at different lines there, so the extension refuses to post and says why.
+- **Merging stays on GitHub.** Approving is part of reviewing; merging is a decision with branch protection, required checks and deploys behind it. After you approve, the extension sends you to GitHub to merge.
+- **Viewed follows files, ticks follow symbols.** GitHub's Viewed mark is per file, so a file is marked only when every changed symbol in it is ticked, and a symbol whose code changes again is unticked.
+- **Terraform links stay in their folder.** That is how Terraform scopes names: `var.region` in one module has nothing to do with `var.region` in another. YAML keys never link, because a config key doesn't name code the way a function call does.
+- **It stays on your machine.** The command line makes no network requests (except `--scip auto`, which runs the indexer through `npx`). The extension talks only to GitHub's API. There is no telemetry. See [SECURITY.md](SECURITY.md).
+- **The extension is plain JavaScript with no build step**, so what it sends to GitHub can be read in one file.
 
 ## Status
 
 prflow is a personal project, licensed under Apache 2.0. Here is how much each part has been tested:
 
 - **In daily use:** the command line and the VS Code extension, on a TypeScript monorepo, on an Apple Silicon Mac.
-- **Tested on every push:** the analysis, by unit tests and small before-and-after projects in TypeScript, Rust, Python and Go. Other languages have also been run on a few open-source repositories.
+- **Tested on every push:** the analysis, by unit tests and small before-and-after projects in TypeScript, Rust, Python, Go, Terraform and YAML. Other languages have also been run on a few open-source repositories.
 - **Tested only against a stand-in for GitHub:** most of what the extension posts to GitHub, such as reviews, replies, resolving conversations and Viewed marks.
 - **Never run:** Windows (there is no build for it), the example PR-comment workflow in `ci/github-workflow.yml`, and `--scip` with a Rust index.
 
@@ -202,6 +292,8 @@ prflow is a personal project, licensed under Apache 2.0. Here is how much each p
 - Callbacks passed as values, reflection, and lookups by string other than the cases above are not followed.
 - With name matching, a method call links only when the calling file mentions the type that owns the method. A call through an interface links nowhere.
 - A request links only when its path is written in the code. It doesn't link when the path is joined with `+`, passed in an options object, or prefixed by a router mounted in another file.
+- A Terraform `module` block doesn't link into the module's folder, and nested blocks such as `lifecycle {}` count as part of the block they are in.
+- prflow doesn't check that code or config is valid. Use your compiler, linter or `terraform validate` for that; the extension shows their failures when they run as GitHub checks.
 - Mentions of a removed symbol are found by name, not resolved.
 - Each changed symbol has at most 400 possible unchanged callers checked, so a very common name can be under-counted.
 - Untracked files are not in `git diff`. Run `git add -N` on them first.
@@ -220,8 +312,8 @@ Each case in `tests/fixtures` holds a `before` and an `after` project. The test 
 | File | Role |
 |---|---|
 | `src/main.rs` | CLI, and mapping each hunk to a symbol |
-| `src/git.rs` | Diffs, and reading files from the working tree or a revision |
-| `src/lang.rs` | Tree-sitter: definitions, references, routes and requests |
+| `src/git.rs` | Diffs, file history, and reading files from the working tree or a revision |
+| `src/lang.rs` | Tree-sitter: definitions, references, routes and requests; YAML keys and Terraform blocks |
 | `src/resolve.rs` | Resolving references by name, SCIP or editor links |
 | `src/openapi.rs` | Reading OpenAPI and Swagger specs |
 | `src/graph.rs` | Flows, ordering and sequence diagrams |
@@ -229,6 +321,6 @@ Each case in `tests/fixtures` holds a `before` and an `after` project. The test 
 | `src/autoindex.rs` | `--scip auto` |
 | `vscode/` | The extension, in plain JavaScript with no build step |
 
-To add a language, add its tree-sitter grammar crate and a case in `classify` in `src/lang.rs`.
+To add a language, add its tree-sitter grammar crate and a case in `classify` in `src/lang.rs`. [CONTRIBUTING.md](CONTRIBUTING.md) has the rest, and [SECURITY.md](SECURITY.md) says how to report a vulnerability.
 
-The extension bundles Mermaid (MIT); see `vscode/THIRD-PARTY-NOTICES.md`.
+The extension bundles Mermaid (MIT); see `vscode/THIRD-PARTY-NOTICES.md`. The screenshots show made-up projects. The live demo and the GIF show [Vite](https://github.com/vitejs/vite) (MIT); `docs/demo/build.py` rebuilds the demo.

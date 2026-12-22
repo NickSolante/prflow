@@ -1,0 +1,1633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR flow</title>
+<style>
+/* Colours fall back to these outside VS Code; inside it, the editor's own theme wins where one exists. */
+:root{--bg0:#ffffff;--fg0:#1f2328;--addbar:#1a7f37;--delbar:#cf222e;--accent0:#0969da;--amber:#9a6700;
+ --tk:#8250df;--ts:#0a3069;--tc:#6e7781;--tn:#953800}
+:root[data-theme="dark"]{--bg0:#15181d;--fg0:#dfe3ea;--addbar:#3fb950;--delbar:#f85149;--accent0:#6cb6ff;--amber:#d29922;
+ --tk:#c297ff;--ts:#9ecbff;--tc:#7d8590;--tn:#f0a35e}
+:root{--bg:var(--vscode-editor-background,var(--bg0));--fg:var(--vscode-foreground,var(--fg0));
+ --accent:var(--vscode-textLink-foreground,var(--accent0));
+ --ui:var(--vscode-font-family,system-ui,-apple-system,"Segoe UI",sans-serif);
+ --code:var(--vscode-editor-font-family,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);
+ /* Surfaces are mixed from the theme's own background and text colour, so they sit right on any theme. */
+ --line:color-mix(in srgb,var(--fg) 15%,var(--bg));--panel:color-mix(in srgb,var(--fg) 5%,var(--bg));--hover:color-mix(in srgb,var(--fg) 8%,var(--bg));
+ --muted:color-mix(in srgb,var(--fg) 62%,var(--bg));--sel:color-mix(in srgb,var(--accent) 22%,var(--bg));
+ --add:color-mix(in srgb,var(--addbar) 17%,var(--bg));--del:color-mix(in srgb,var(--delbar) 17%,var(--bg))}
+*{box-sizing:border-box}
+body{font:14px/1.6 var(--ui);margin:0;padding:0;color:var(--fg);background:var(--bg)}
+.wrap{max-width:1720px;margin:0 auto;padding:1.75rem 1.75rem 4rem}
+.mono,code{font-family:var(--code)}
+code{font-size:.92em;background:var(--panel);padding:.15em .45em;border-radius:5px}
+.note{color:var(--muted)}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+
+/* Page header */
+h1{font-size:1.3rem;font-weight:600;line-height:1.3;margin:0 0 1rem;letter-spacing:-.01em}
+.range{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .6rem;margin:0 0 1.1rem}
+.range code{font-size:.9rem;padding:.3em .65em;word-break:break-all}
+.range .to{color:var(--muted)}
+.facts{display:flex;flex-wrap:wrap;gap:.35rem 1.75rem;margin:0 0 .9rem;padding:0;list-style:none}
+.facts b{font-weight:600;font-variant-numeric:tabular-nums}
+.how{display:flex;gap:.6rem;align-items:baseline;margin:0;color:var(--muted);max-width:68ch}
+.how::before{content:"";flex:none;width:.55rem;height:.55rem;border-radius:50%;background:var(--amber);transform:translateY(-.05rem)}
+.how.exact::before{background:var(--addbar)}
+
+/* Sections */
+h2{font-size:1.1rem;font-weight:600;line-height:1.35;margin:3rem 0 .35rem;padding-top:1.75rem;border-top:1px solid var(--line)}
+h2 code{font-size:.95em}
+h2+p{margin:.25rem 0 0;color:var(--muted)}
+h3{font-size:.9rem;font-weight:600;margin:2rem 0 .75rem}
+h3 .note{font-weight:400;margin-left:.35rem}
+p{margin:.75rem 0;max-width:78ch}
+
+/* Reading order: a numbered track, since the order is the point */
+ol.order{list-style:none;margin:0;padding:0;counter-reset:n}
+ol.order>li{counter-increment:n;position:relative;padding-left:2.6rem}
+ol.order>li::before{content:attr(data-n);position:absolute;left:0;top:.72rem;width:1.7rem;height:1.7rem;border-radius:50%;
+ display:grid;place-items:center;font:600 .74rem/1 var(--ui);font-variant-numeric:tabular-nums;background:var(--bg);border:1.5px solid var(--muted);color:var(--muted);z-index:1}
+ol.order>li::after{content:"";position:absolute;left:.85rem;top:0;bottom:0;width:1.5px;background:var(--line);transform:translateX(-50%)}
+ol.order>li:first-child::after{top:1rem}ol.order>li:last-child::after{bottom:calc(100% - 1rem)}
+ol.order>li.new::before{border-color:var(--addbar);color:var(--addbar)}
+ol.order>li.changed::before{border-color:var(--amber);color:var(--amber)}
+ol.order>li.unchanged::before{border-style:dashed}
+ol.order>li.done::before{background:var(--addbar);border-color:var(--addbar);color:var(--bg)}
+ul.plain{list-style:none;margin:.75rem 0 0;padding:0}
+
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.15rem 1rem;align-items:baseline;width:100%;padding:.6rem .8rem;border-radius:8px}
+.row:hover{background:var(--hover)}.row.sel{background:var(--sel)}
+.row .name{font:600 .93rem/1.45 var(--code);overflow-wrap:break-word}
+.row.ctx .name{font-weight:400;color:var(--muted)}
+.row .where{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.1rem 1rem;font-size:.8rem;line-height:1.5;color:var(--muted)}
+.row .where .file{font-family:var(--code);overflow-wrap:anywhere}
+.delta{font:.8rem/1.45 var(--code);font-variant-numeric:tabular-nums;white-space:nowrap}
+.delta .p{color:var(--addbar)}.delta .m{color:var(--delbar);margin-left:.5rem}
+.delta .z{color:var(--muted)}
+.delta .s{color:var(--muted);margin-right:.75rem;font-family:var(--ui)}
+
+table{border-collapse:collapse;width:100%;margin-top:.75rem}
+th,td{text-align:left;padding:.55rem .75rem .55rem 0;border-bottom:1px solid var(--line);vertical-align:top;font-size:.87rem;line-height:1.55}
+th{font-weight:600;color:var(--muted)}
+td.mono{font-size:.8rem;overflow-wrap:anywhere}
+.warn{color:var(--delbar);font-weight:600}
+
+.tabs{display:flex;flex-wrap:wrap;gap:.25rem;margin:1.5rem 0 1rem;border-bottom:1px solid var(--line)}
+.tabs button{padding:.5rem .9rem;margin-bottom:-1px;border-bottom:2px solid transparent;color:var(--muted);font-size:.88rem;border-radius:6px 6px 0 0}
+.tabs button:hover{color:var(--fg);background:var(--hover)}
+.tabs button[aria-selected="true"]{color:var(--fg);font-weight:600;border-bottom-color:var(--accent)}
+.view[hidden]{display:none}
+.tabs .full{margin-left:auto;border-bottom:0;color:var(--accent)}
+details.flow>summary{list-style:none;cursor:pointer}
+details.flow>summary::-webkit-details-marker{display:none}
+details.flow>summary h2::before{content:'▾';display:inline-block;width:1.2em;color:var(--muted)}
+details.flow:not([open])>summary h2::before{content:'▸'}
+details.flow>summary:hover h2{color:var(--accent)}
+details.flow>summary p{margin:.25rem 0 0 1.2rem;color:var(--muted)}
+#full{width:calc(100vw - 2rem);height:calc(100vh - 2rem);max-width:none;max-height:none;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg)}
+#full::backdrop{background:rgb(0 0 0/.55)}
+#full[open]{display:flex;flex-direction:column}
+#full header{display:flex;align-items:center;gap:1rem;padding:.6rem 1rem;border-bottom:1px solid var(--line);font-weight:600}
+#full header .hint{margin-left:auto;font-weight:400;font-size:.82rem;color:var(--muted)}
+#full header button{border:1px solid var(--line);border-radius:6px;padding:.25rem .8rem;font-weight:400;white-space:nowrap}
+@media (max-width:1000px){#full header .hint{display:none}#full header button:first-of-type{margin-left:auto}}
+#full header .zoom{min-width:2.2rem}
+#full .view{flex:1;min-height:0;display:flex;flex-direction:column;padding:1rem}
+#full.reading header .hint,#full.reading header .zoom{display:none}
+#full.reading header button{margin-left:auto}
+#full.reading>details{flex:1;min-height:0;overflow:auto;margin:0;padding:1.5rem max(1.5rem,calc((100% - 52rem) / 2));border:0;border-radius:0}
+#full.reading>details>summary{display:none}
+#full .diagram{flex:1;min-height:0;overflow:hidden;padding:0;cursor:grab;touch-action:none}
+#full .diagram.dragging{cursor:grabbing}
+#full .diagram svg{display:block;width:100%;height:100%}
+.view>.note{margin:0 0 .9rem;font-size:.84rem}
+.diagram{min-height:16rem;border:1px solid var(--line);border-radius:10px;padding:1.25rem;overflow-x:auto;text-align:center;background:var(--bg)}
+.diagram svg{max-width:none}
+.diagram .node,.diagram .messageText{cursor:pointer}
+.diagram .messageText:hover{text-decoration:underline}
+.empty{padding:1.75rem 1.25rem;color:var(--muted);line-height:1.6}
+
+/* Code panel */
+#code{position:relative;z-index:2;border:1px solid var(--line);border-radius:10px;margin-top:2rem;background:var(--bg);overflow:hidden}
+#code header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.3rem 1rem;align-items:start;padding:1.1rem 1.25rem 1rem;border-bottom:1px solid var(--line)}
+#code header .title{font:600 1rem/1.4 var(--code);overflow-wrap:break-word}
+#code header .meta{grid-column:1;display:flex;flex-wrap:wrap;gap:.15rem 1rem;font-size:.82rem;line-height:1.55;color:var(--muted)}
+#code header .meta .file{font-family:var(--code);overflow-wrap:anywhere}
+#code header .open{grid-column:2;grid-row:1/3;align-self:center;white-space:nowrap;font-size:.82rem;border:1px solid var(--line);border-radius:6px;padding:.3rem .7rem}
+#code header .open:hover{background:var(--hover);text-decoration:none}
+.rel{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.45rem 1rem;align-items:baseline;padding:.95rem 1.25rem;border-bottom:1px solid var(--line);font-size:.84rem;line-height:1.5}
+.rel .k{color:var(--muted)}
+.rel .v{font-family:var(--code);overflow-wrap:anywhere}
+.rel button.v{color:var(--accent)}.rel button.v:hover{text-decoration:underline}
+.rel .l{color:var(--muted);font-variant-numeric:tabular-nums;text-align:right}
+.rel .sub{grid-column:1/-1;color:var(--muted);margin-top:.35rem}
+details.outside{border-bottom:1px solid var(--line)}
+details.outside>summary{padding:.6rem 1.25rem;font-size:.84rem;color:var(--muted);cursor:pointer}
+details.outside>summary:hover{color:var(--fg)}
+details.outside>.rel{padding-top:0;border-bottom:0}
+.src{overflow:auto;padding:.6rem 0}
+.src-in{display:inline-block;min-width:100%;font:var(--vscode-editor-font-size,12.5px)/1.7 var(--code)}
+.ln{display:flex;white-space:pre;border-left:3px solid transparent}
+.ln .n{flex:none;width:3.75rem;text-align:right;padding-right:1rem;color:var(--muted);user-select:none}
+.ln .t{flex:1;padding-right:1.25rem}
+.ln.add{background:var(--add);border-left-color:var(--addbar)}
+.ln.del{background:var(--del);border-left-color:var(--delbar)}.ln.del .n{color:var(--delbar)}
+.ln.focus{outline:2px solid var(--accent);outline-offset:-2px}
+.ln.hid{display:none}
+.ln.flash{box-shadow:inset 0 0 0 2px var(--accent)}
+.fold{display:flex;align-items:center;gap:.35rem;padding:.1rem .75rem .1rem 4.1rem;background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line);font:.78rem/1.7 var(--ui);color:var(--muted);white-space:normal}
+.fold button{color:var(--accent);padding:0 .45rem;border-radius:4px}.fold button:hover{background:var(--hover)}
+.fold .all{color:var(--muted)}.fold .all:hover{color:var(--accent)}
+.chnav{display:flex;align-items:center;gap:.4rem;padding:.35rem 1.25rem;border-bottom:1px solid var(--line);font-size:.8rem;color:var(--muted);white-space:nowrap}
+.chnav button{border:1px solid var(--line);border-radius:6px;padding:.1rem .5rem;color:var(--accent)}.chnav button:hover{background:var(--hover)}
+.ln .cm{flex:none;width:1.3rem;margin-right:.25rem;text-align:center;border-radius:4px;color:var(--bg);background:var(--accent);font:700 .8rem/1.55 var(--ui);visibility:hidden}
+.ln:hover .cm,.ln .cm:focus-visible{visibility:visible}.ln .cm:hover{text-decoration:none}
+.ln .cm.off{background:none;pointer-events:none}
+.ln.picked{box-shadow:inset 3px 0 0 var(--accent);background-image:linear-gradient(color-mix(in srgb,var(--accent) 14%,transparent),color-mix(in srgb,var(--accent) 14%,transparent))}
+.cbox{padding:.6rem 1rem .75rem 4.1rem;background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line);white-space:normal;font:.84rem/1.5 var(--ui)}
+.cbox textarea{display:block;width:100%;max-width:44rem;min-height:4.5rem;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.5rem .6rem;resize:vertical}
+.cbox .acts{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .9rem;margin-top:.5rem;color:var(--muted)}
+.cbox button{border:1px solid var(--line);border-radius:6px;padding:.25rem .8rem;background:var(--bg)}
+.cbox button.go2{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+.cbox button:disabled{opacity:.6;cursor:default}
+.cbox .err{color:var(--delbar)}
+.cbox.done{color:var(--muted)}.cbox.done p{margin:0 0 .3rem;color:var(--fg);white-space:pre-wrap;max-width:44rem}
+.cbox .cmt{margin:0 0 .6rem;max-width:44rem}.cbox .cmt p{margin:.15rem 0 0;white-space:pre-wrap;color:var(--fg)}
+.cbox .who{font-weight:600;color:var(--fg)}
+.cbox.ci{border-left:3px solid var(--amber)}.cbox.ci.error{border-left-color:var(--delbar)}
+.cbox.ci p{margin:0 0 .3rem;max-width:44rem}
+.cbox.ci pre{margin:0;max-height:12rem;overflow:auto;white-space:pre-wrap;font:.8rem/1.45 var(--code);color:var(--fg)}
+details.gone>summary{cursor:pointer}
+td a.diff{display:block;margin-top:.2rem;white-space:nowrap}
+tr.gone>td{padding-top:0}
+tr.gone pre{margin:.4rem 0 0;padding:.4rem .6rem;max-height:20rem;overflow:auto;background:var(--del);border-left:3px solid var(--delbar);font:.8rem/1.45 var(--code);white-space:pre-wrap;overflow-wrap:anywhere}
+tr.gone .more{font-size:.8rem;color:var(--muted)}
+details.ci{margin:.6rem 0;font-size:.86rem}
+details.ci>summary{cursor:pointer;width:max-content;color:var(--delbar);font-weight:600}
+details.ci>summary .note{font-weight:400;margin-left:.5rem}
+details.ci p{margin:.4rem 0}
+details.ci ul{margin:.3rem 0;padding-left:1.1rem;display:grid;gap:.2rem}
+details.ci li span{color:var(--muted)}
+details.ci li>a,details.ci li>code{font-family:var(--code)}
+details.ci button.v{font:inherit;font-family:var(--code);color:var(--accent);padding:0;background:none;border:0;cursor:pointer}
+a.issue{max-width:28rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}a.issue span{color:var(--muted);margin-left:.4rem}
+#code header .meta .hist.hot{color:var(--amber)}
+.cbox.pending{border-left:3px solid var(--amber)}.cbox.pending p{margin:0 0 .3rem;color:var(--fg);white-space:pre-wrap;max-width:44rem}
+.cbox.thread{border-left:3px solid var(--accent)}
+.cbox .acts a,.cbox .acts button.link{border:0;padding:0;background:none;color:var(--accent)}
+details.cbox>summary,details.review>summary{cursor:pointer;color:var(--fg)}
+details.review>summary{font-weight:600}
+details.review>summary .note{font-weight:400;margin-left:.5rem}
+details.review[open]>summary{margin-bottom:.8rem}
+details.cbox[open]>summary{margin-bottom:.6rem}
+ul.pending>li.editing{display:block}
+.review summary .wide{float:right;font-weight:400;font-size:.82rem;color:var(--accent)}.review summary .wide:hover{text-decoration:underline}
+.review .cmt{margin:0 0 .8rem;max-width:60rem}.review .cmt p{margin:.2rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+/* Markdown as GitHub rendered it */
+.md{margin:.35rem 0 0;line-height:1.6;overflow-wrap:anywhere;color:var(--fg)}
+.md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
+.cmt .md p,.md p{white-space:normal;margin:.5rem 0}
+.md h1,.md h2,.md h3,.md h4,.md h5,.md h6{font-size:1rem;font-weight:600;margin:1rem 0 .4rem;padding:0;border:0}
+.md h1,.md h2{font-size:1.08rem}
+.md ul,.md ol{margin:.4rem 0;padding-left:1.5rem}.md li{margin:.15rem 0}
+.md li:has(>input[type=checkbox]){list-style:none;margin-left:-1.2rem}
+.md code{font:.85em/1.5 var(--code);background:var(--panel);border-radius:4px;padding:.1em .35em}
+.md pre{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:.6rem .8rem;overflow:auto;white-space:pre}
+.md pre code{background:none;padding:0;font-size:.82rem}
+.md blockquote{margin:.5rem 0;padding:0 .9rem;border-left:3px solid var(--line);color:var(--muted)}
+.md table{width:auto;margin:.5rem 0;border-collapse:collapse}.md th,.md td{border:1px solid var(--line);padding:.3rem .6rem;font-size:.85rem}
+.md img{max-width:100%;height:auto;border-radius:4px}
+.md hr{border:0;border-top:1px solid var(--line);margin:.8rem 0}
+.md details{margin:.4rem 0}.md summary{cursor:pointer}
+.review .who{font-weight:600}
+.runtests{font-size:.84rem;margin:.6rem 0 0}
+.runtests button{color:var(--accent);margin-left:.6rem}.runtests button:hover{text-decoration:underline}
+.runtests .more{margin-left:0}
+a.gh,button.gh{display:inline-block;border:1px solid var(--line);border-radius:6px;padding:.3rem .8rem;font-size:.85rem;color:var(--accent);white-space:nowrap}a.gh:hover,button.gh:hover{background:var(--hover);text-decoration:none}button.gh:disabled{opacity:.6;cursor:default}
+.runtests a.test code{color:var(--accent)}.runtests a.test:hover code{text-decoration:underline}
+.review{margin:1.5rem 0 0;padding:1rem 1.1rem;border:1px solid var(--line);border-radius:10px;font-size:.86rem}
+.review h3{margin:0 0 .6rem}
+ul.pending{list-style:none;margin:0 0 .75rem;padding:0;display:grid;gap:.4rem}
+ul.pending>li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.75rem;align-items:baseline}
+.review li .at,.review li .rm{color:var(--accent);font-family:var(--code);font-size:.8rem}
+.review li .rm{font-family:var(--ui)}
+.review li .txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.review textarea{display:block;width:100%;min-height:3.2rem;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.45rem .6rem;resize:vertical}
+.review .acts{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .75rem;margin-top:.6rem;color:var(--muted)}
+.review .acts button{border:1px solid var(--line);border-radius:6px;padding:.3rem .85rem;background:var(--bg)}
+.review .acts button:hover{background:var(--hover)}.review .acts button:disabled{opacity:.6;cursor:default}
+.review .err{color:var(--delbar)}.review .ok{color:var(--addbar)}
+.state{display:inline-flex;align-items:center;gap:.45rem;font-size:.84rem;color:var(--muted)}
+.state::before{content:"";width:.55rem;height:.55rem;border-radius:50%;background:var(--amber)}
+.state.good::before{background:var(--addbar)}.state.bad::before{background:var(--delbar)}
+.banner{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin:0 0 1.25rem;padding:.7rem 1rem;border:1px solid var(--amber);border-radius:8px;font-size:.86rem}
+.banner button{color:var(--accent);border:1px solid var(--line);border-radius:6px;padding:.25rem .75rem}
+.row .where .talk{color:var(--accent)}
+.ln .go{flex:none;margin:0 1rem 0 .5rem;font:.76rem/2 var(--ui);color:var(--accent)}
+.ln .go:hover{text-decoration:underline}
+.tk{color:var(--tk)}.ts{color:var(--ts)}.tc{color:var(--muted);font-style:italic}.tn{color:var(--tn)}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.5rem;padding:.75rem 1.25rem;border-top:1px solid var(--line);font-size:.78rem;color:var(--muted)}
+.sw{display:inline-block;width:.85rem;height:.85rem;border-radius:2px;vertical-align:-2px;margin-right:.45rem}
+
+/* Review progress */
+.rowwrap{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:.15rem}
+.tick{width:1.15rem;height:1.15rem;margin:.82rem 0 0 .1rem;border:1.5px solid var(--muted);border-radius:4px;display:grid;place-items:center;font:700 .72rem/1 var(--ui);color:var(--bg)}
+.tick:hover{border-color:var(--fg)}
+.tick[aria-checked="true"]{background:var(--addbar);border-color:var(--addbar)}
+.tick[aria-checked="true"]::after{content:"\2713"}
+.tick.none{visibility:hidden}
+.rowwrap.done .name{color:var(--muted);font-weight:400}
+.progress{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1rem;margin:.85rem 0 0;font-size:.84rem;color:var(--muted)}
+.progress .bar{flex:none;width:9rem;height:.35rem;border-radius:99px;background:var(--line);overflow:hidden}
+.progress .bar i{display:block;height:100%;background:var(--addbar);width:0}
+.progress button,.modes button{color:var(--accent)}
+.progress button:hover{text-decoration:underline}
+.keys{margin:.9rem 0 0;font-size:.8rem;color:var(--muted)}
+.keys>summary{cursor:pointer;width:max-content}.keys>summary:hover{color:var(--fg)}
+.keys>p{margin:.5rem 0 0}
+kbd{font:.78rem var(--code);border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:.05rem .35rem;margin:0 .1rem}
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.1rem;margin:1rem 0 0;font-size:.84rem}
+.tools input{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.35rem .6rem;width:16rem;max-width:100%}
+.tools input::placeholder{color:var(--muted)}
+.tools button{color:var(--accent)}.tools button:hover{text-decoration:underline}
+.tools button[aria-pressed="true"]{color:var(--fg);font-weight:600}
+.row .where .stale{color:var(--amber)}
+.range a.ticket{font:.9rem var(--code);padding:.3em .65em;border:1px solid var(--line);border-radius:5px}
+.nomatch{color:var(--muted);padding:.75rem .8rem;font-size:.86rem}
+ol.order>li.nomatch{padding-left:.8rem}ol.order>li.nomatch::before,ol.order>li.nomatch::after{display:none}
+/* Things to check */
+.row .where .flag{color:var(--delbar);font-weight:600}
+.row .where .flag.note{color:var(--amber);font-weight:400}
+.flags{padding:.85rem 1.25rem;border-bottom:1px solid var(--line);display:grid;gap:.5rem;font-size:.86rem;line-height:1.5}
+.flags div{padding-left:.75rem;border-left:3px solid var(--amber)}
+.flags div.warn{border-left-color:var(--delbar)}
+.flags .sig{font:.8rem/1.6 var(--code);overflow-wrap:anywhere;border-left-color:var(--line)}
+.flags .sig del{text-decoration:none;color:var(--delbar)}.flags .sig ins{text-decoration:none;color:var(--addbar)}
+#code header .actions{grid-column:2;grid-row:1/3;align-self:center;display:flex;gap:.5rem}
+#code header .actions .open{grid-column:auto;grid-row:auto}
+/* Diagram views */
+.modes{display:flex;flex-wrap:wrap;gap:.25rem 1.1rem;margin:0 0 .9rem;font-size:.84rem}
+.modes button[aria-pressed="true"]{color:var(--fg);font-weight:600;cursor:default}
+.modes button:not([aria-pressed="true"]):hover{text-decoration:underline}
+/* Bar the host adds above the report */
+.hostbar{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:center;padding:.65rem 1.75rem;border-bottom:1px solid var(--line);background:var(--panel);font-size:.84rem}
+.hostbar button{color:var(--accent);border:1px solid var(--line);border-radius:6px;padding:.3rem .75rem;background:var(--bg)}
+.hostbar button:hover{background:var(--hover)}.hostbar button:disabled{opacity:.6;cursor:default}
+.hostbar select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.3rem .5rem;max-width:30rem}
+
+@media(max-width:1099px){
+ #code{position:sticky;bottom:0;max-height:48vh;display:flex;flex-direction:column;border-radius:10px 10px 0 0;box-shadow:0 -8px 24px color-mix(in srgb,var(--bg) 70%,transparent)}
+ .src{flex:1}
+}
+@media(min-width:1100px){
+ .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2.25rem;align-items:start}
+ #code{position:sticky;top:1rem;margin-top:0;max-height:calc(100vh - 2rem);display:flex;flex-direction:column}
+ .src{flex:1}
+}
+</style>
+</head>
+<body><div style="background:#fff8c5;color:#1f2328;border-bottom:1px solid #d4a72c;padding:.6rem 1rem;font:14px/1.5 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center">Live demo of <a href="https://github.com/NickSolante/prflow"><b>prflow</b></a>: its report for <a href="https://github.com/vitejs/vite/pull/24107">vitejs/vite#24107</a>, &ldquo;feat: add plugin name to hook errors&rdquo;. Click any symbol to see its code, or open a diagram in Full window. Vite is MIT licensed; the code shown is theirs.</div>
+<div class="wrap">
+<main id="main"></main>
+<aside id="code" aria-live="polite"><div class="empty">Select a symbol, a diagram node or a sequence arrow to see its code here.</div></aside>
+</div>
+<script id="data" type="application/json">{"branch":"40475e51e","root":"/private/tmp/prflow-demo/vite","editor":"","base":"40475e51e^","head":"40475e51e","resolution":"names","hops":1,"order":"top-down","files_changed":7,"symbols_changed":16,"flows":[{"risk":66,"title":"runConfigHook","changed":9,"files":6,"symbols":[{"name":"runConfigHook","kind":"function","file":"packages/vite/src/node/config.ts","line":2859,"end_line":2901,"status":"changed","added":1,"removed":2,"code":{"start":2859,"lines":["async function runConfigHook(","  config: InlineConfig,","  plugins: Plugin[],","  configEnv: ConfigEnv,","): Promise<InlineConfig> {","  let conf = config","","  const tempLogger = createLogger(config.logLevel, {","    allowClearScreen: config.clearScreen,","    customLogger: config.customLogger,","  })","  const context = new BasicMinimalPluginContext<","    Omit<PluginContextMeta, 'watchMode'>","  >(basePluginContextMeta, tempLogger)","","  for (const p of getSortedPluginsByHook('config', plugins)) {","    const handler = getPluginHookHandler(p, 'config')","    const res = await handler.call(context, conf, configEnv)","    if (res && res !== conf) {","      if (hasBothRollupOptionsAndRolldownOptions(res)) {","        context.warn(","          `Both \\`rollupOptions\\` and \\`rolldownOptions\\` were specified by ${JSON.stringify(p.name)} plugin. ` +","            `\\`rollupOptions\\` specified by that plugin will be ignored.`,","        )","      }","      if (res.esbuild) {","        context.warn(","          `\\`esbuild\\` option was specified by ${JSON.stringify(p.name)} plugin. ` +","            `This option is deprecated, please use \\`oxc\\` instead.`,","        )","      }","      if (res.optimizeDeps?.esbuildOptions) {","        context.warn(","          `\\`optimizeDeps.esbuildOptions\\` option was specified by ${JSON.stringify(p.name)} plugin. ` +","            `This option is deprecated, please use \\`optimizeDeps.rolldownOptions\\` instead.`,","        )","      }","      conf = mergeConfig(conf, res)","    }","  }","","  return conf","}"],"changed":[2875],"removed":[{"before":2875,"lines":["    const hook = p.config","    const handler = getHookHandler(hook)"]}],"truncated":false},"callers":[{"name":"resolveConfig","file":"packages/vite/src/node/config.ts","line":1583,"call":true}],"callers_total":1,"flags":[{"level":"warn","text":"Used outside this PR, and no test appears to refer to it"}]},{"name":"getPluginHookHandler","kind":"function","file":"packages/vite/src/node/plugins/index.ts","line":223,"end_line":244,"status":"new","added":22,"removed":0,"code":{"start":223,"lines":["export function getPluginHookHandler<K extends keyof Plugin>(","  plugin: Plugin,","  hookName: K,","): NonNullable<HookHandler<Plugin[K]>> {","  const handler: ((this: unknown, ...args: unknown[]) => unknown) | undefined =","    getHookHandler(plugin[hookName])","  if (!handler) return handler as never","  const rethrowTagged = (e: unknown): never => {","    tagPluginError(e, plugin.name, hookName)","    throw e","  }","  return function (this: unknown, ...args: unknown[]) {","    try {","      const result = handler.apply(this, args)","      return result instanceof Promise","        ? result.then(undefined, rethrowTagged)","        : result","    } catch (e) {","      rethrowTagged(e)","    }","  } as NonNullable<HookHandler<Plugin[K]>>","}"],"changed":[223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244],"removed":[],"truncated":false},"callers_total":0},{"name":"tagPluginError","kind":"function","file":"packages/vite/src/node/plugins/index.ts","line":246,"end_line":253,"status":"new","added":8,"removed":0,"code":{"start":246,"lines":["function tagPluginError(e: unknown, plugin: string, hook: string): void {","  if (typeof e !== 'object' || e == null) return","  const err = e as RollupError","  if (err.plugin) return","  err.plugin = plugin","  err.hook = hook","  enhanceRollupError(err)","}"],"changed":[246,247,248,249,250,251,252,253],"removed":[],"truncated":false},"callers_total":0},{"name":"runConfigEnvironmentHook","kind":"function","file":"packages/vite/src/node/config.ts","line":2903,"end_line":2927,"status":"changed","added":1,"removed":2,"code":{"start":2903,"lines":["async function runConfigEnvironmentHook(","  environments: Record<string, EnvironmentOptions>,","  plugins: Plugin[],","  logger: Logger,","  configEnv: ConfigEnv,","  isSsrTargetWebworkerSet: boolean,","): Promise<void> {","  const context = new BasicMinimalPluginContext<","    Omit<PluginContextMeta, 'watchMode'>","  >(basePluginContextMeta, logger)","","  const environmentNames = Object.keys(environments)","  for (const p of getSortedPluginsByHook('configEnvironment', plugins)) {","    const handler = getPluginHookHandler(p, 'configEnvironment')","    for (const name of environmentNames) {","      const res = await handler.call(context, name, environments[name], {","        ...configEnv,","        isSsrTargetWebworker: isSsrTargetWebworkerSet && name === 'ssr',","      })","      if (res) {","        environments[name] = mergeConfig(environments[name], res)","      }","    }","  }","}"],"changed":[2916],"removed":[{"before":2916,"lines":["    const hook = p.configEnvironment","    const handler = getHookHandler(hook)"]}],"truncated":false},"callers":[{"name":"resolveConfig","file":"packages/vite/src/node/config.ts","line":1763,"call":true}],"callers_total":1,"flags":[{"level":"warn","text":"Used outside this PR, and no test appears to refer to it"}]},{"name":"resolveHtmlTransforms","kind":"function","file":"packages/vite/src/node/plugins/html.ts","line":1428,"end_line":1455,"status":"changed","added":7,"removed":10,"code":{"start":1428,"lines":["export function resolveHtmlTransforms(","  plugins: readonly Plugin[],","): [","  IndexHtmlTransformHook[],","  IndexHtmlTransformHook[],","  IndexHtmlTransformHook[],","] {","  const preHooks: IndexHtmlTransformHook[] = []","  const normalHooks: IndexHtmlTransformHook[] = []","  const postHooks: IndexHtmlTransformHook[] = []","","  for (const plugin of plugins) {","    const hook = plugin.transformIndexHtml","    if (!hook) continue","","    const handler = getPluginHookHandler(plugin, 'transformIndexHtml')","    const order = typeof hook === 'function' ? undefined : hook.order","    if (order === 'pre') {","      preHooks.push(handler)","    } else if (order === 'post') {","      postHooks.push(handler)","    } else {","      normalHooks.push(handler)","    }","  }","","  return [preHooks, normalHooks, postHooks]","}"],"changed":[1443,1444,1445,1446,1447,1448,1450],"removed":[{"before":1443,"lines":["    if (typeof hook === 'function') {","      normalHooks.push(hook)"]},{"before":1450,"lines":["      const handler = hook.handler","      if (hook.order === 'pre') {","        preHooks.push(handler)","      } else if (hook.order === 'post') {","        postHooks.push(handler)","      } else {","        normalHooks.push(handler)","      }"]}],"truncated":false},"callers":[{"name":"buildHtmlPlugin","file":"packages/vite/src/node/plugins/html.ts","line":440,"call":true},{"name":"createDevHtmlTransformFn","file":"packages/vite/src/node/server/middlewares/indexHtml.ts","line":81,"call":true}],"callers_total":2,"flags":[{"level":"warn","text":"Used outside this PR, and no test appears to refer to it"}]},{"name":"createPluginHookUtils","kind":"function","file":"packages/vite/src/node/plugins/index.ts","line":160,"end_line":185,"status":"changed","added":1,"removed":1,"code":{"start":160,"lines":["export function createPluginHookUtils(","  plugins: readonly Plugin[],","): PluginHookUtils {","  // sort plugins per hook","  const sortedPluginsCache = new Map<keyof Plugin, Plugin[]>()","  function getSortedPlugins<K extends keyof Plugin>(","    hookName: K,","  ): PluginWithRequiredHook<K>[] {","    if (sortedPluginsCache.has(hookName))","      return sortedPluginsCache.get(hookName) as PluginWithRequiredHook<K>[]","    const sorted = getSortedPluginsByHook(hookName, plugins)","    sortedPluginsCache.set(hookName, sorted)","    return sorted","  }","  function getSortedPluginHooks<K extends keyof Plugin>(","    hookName: K,","  ): NonNullable<HookHandler<Plugin[K]>>[] {","    const plugins = getSortedPlugins(hookName)","    return plugins.map((p) => getPluginHookHandler(p, hookName)).filter(Boolean)","  }","","  return {","    getSortedPlugins,","    getSortedPluginHooks,","  }","}"],"changed":[178],"removed":[{"before":178,"lines":["    return plugins.map((p) => getHookHandler(p[hookName])).filter(Boolean)"]}],"truncated":false},"callers":[{"name":"resolveConfig","file":"packages/vite/src/node/config.ts","line":2000,"call":true},{"name":"EnvironmentPluginContainer.constructor","file":"packages/vite/src/node/server/pluginContainer.ts","line":206,"call":true}],"callers_total":2,"flags":[{"level":"warn","text":"Used outside this PR, and no test appears to refer to it"}]},{"name":"handleHMRUpdate","kind":"function","file":"packages/vite/src/node/server/hmr.ts","line":411,"end_line":680,"status":"changed","added":11,"removed":10,"code":{"start":411,"lines":["export async function handleHMRUpdate(","  type: 'create' | 'delete' | 'update',","  file: string,","  server: ViteDevServer,","): Promise<void> {","  const { config } = server","  const mixedModuleGraph = ignoreDeprecationWarnings(() => server.moduleGraph)","","  const environmentSnapshot = server.environments","  const environments = Object.values(environmentSnapshot)","  // A plugin hook may restart the server, replacing the environments and","  // invalidating this HMR transaction.","  const isStale = () => server.environments !== environmentSnapshot","  const shortFile = getShortName(file, config.root)","","  const isConfig = file === config.configFile","  const isConfigDependency = config.configFileDependencies.some(","    (name) => file === name,","  )","","  const isEnv =","    config.envDir !== false &&","    getEnvFilesForMode(config.mode, config.envDir).includes(file)","  if (isConfig || isConfigDependency || isEnv) {","    // auto restart server","    debugHmr?.(`[config change] ${colors.dim(shortFile)}`)","    config.logger.info(","      colors.green(","        `${normalizePath(","          path.relative(process.cwd(), file),","        )} changed, restarting server...`,","      ),","      { clear: true, timestamp: true },","    )","    try {","      await restartServerWithUrls(server)","    } catch (e) {","      config.logger.error(colors.red(e))","    }","    return","  }","","  debugHmr?.(`[file change] ${colors.dim(shortFile)}`)","","  // (dev only) the client itself cannot be hot updated.","  if (file.startsWith(withTrailingSlash(normalizedClientDir))) {","    environments.forEach(({ hot }) =>","      hot.send({","        type: 'full-reload',","        path: '*',","        triggeredBy: path.resolve(config.root, file),","      }),","    )","    return","  }","","  if (config.experimental.bundledDev) {","    // TODO: support handleHotUpdate / hotUpdate","    return","  }","","  const timestamp = monotonicDateNow()","  const contextMeta = {","    type,","    file,","    timestamp,","    read: () => readModifiedFile(file),","    server,","  }","  const hotMap = new Map<","    Environment,","    { options: HotUpdateOptions; error?: Error }","  >()","","  for (const environment of environments) {","    const mods = new Set(environment.moduleGraph.getModulesByFile(file))","    if (type === 'create') {","      for (const mod of environment.moduleGraph._hasResolveFailedErrorModules) {","        mods.add(mod)","      }","    }","    const options = {","      ...contextMeta,","      modules: [...mods],","    }","    hotMap.set(environment, { options })","  }","","  const mixedMods = new Set(mixedModuleGraph.getModulesByFile(file))","","  const mixedHmrContext: HmrContext = {","    ...contextMeta,","    modules: [...mixedMods],","  }","","  const contextForHandleHotUpdate = new BasicMinimalPluginContext(","    { ...basePluginContextMeta, watchMode: true },","    config.logger,","  )","  const clientEnvironment = server.environments.client","  const ssrEnvironment = server.environments.ssr","  const clientContext = clientEnvironment.pluginContainer.minimalContext","  const clientHotUpdateOptions = hotMap.get(clientEnvironment)!.options","  const ssrHotUpdateOptions = hotMap.get(ssrEnvironment)?.options","  try {","    for (const plugin of getSortedHotUpdatePlugins(clientEnvironment)) {","      if (plugin.hotUpdate) {","        const filteredModules = await getPluginHookHandler(","          plugin,","          'hotUpdate',","        ).call(clientContext, clientHotUpdateOptions)","        if (isStale()) return","        if (filteredModules) {","          clientHotUpdateOptions.modules = filteredModules","          // Invalidate the hmrContext to force compat modules to be updated","          mixedHmrContext.modules = mixedHmrContext.modules.filter(","            (mixedMod) =>","              filteredModules.some((mod) => mixedMod.id === mod.id) ||","              ssrHotUpdateOptions?.modules.some(","                (ssrMod) => ssrMod.id === mixedMod.id,","              ),","          )","          mixedHmrContext.modules.push(","            ...filteredModules","              .filter(","                (mod) =>","                  !mixedHmrContext.modules.some(","                    (mixedMod) => mixedMod.id === mod.id,","                  ),","              )","              .map((mod) =>","                mixedModuleGraph.getBackwardCompatibleModuleNode(mod),","              ),","          )","        }","      } else if (type === 'update') {","        warnFutureDeprecation(","          config,","          'removePluginHookHandleHotUpdate',","          `Used in plugin \"${plugin.name}\".`,","          false,","        )","        // later on, we'll need: if (runtime === 'client')","        // Backward compatibility with mixed client and ssr moduleGraph","        const filteredModules = await getPluginHookHandler(","          plugin,","          'handleHotUpdate',","        ).call(contextForHandleHotUpdate, mixedHmrContext)","        if (isStale()) return","        if (filteredModules) {","          mixedHmrContext.modules = filteredModules","          clientHotUpdateOptions.modules =","            clientHotUpdateOptions.modules.filter((mod) =>","              filteredModules.some((mixedMod) => mod.id === mixedMod.id),","            )","          clientHotUpdateOptions.modules.push(","            ...(filteredModules","              .filter(","                (mixedMod) =>","                  !clientHotUpdateOptions.modules.some(","                    (mod) => mod.id === mixedMod.id,","                  ),","              )","              .map((mixedMod) => mixedMod._clientModule)","              .filter(Boolean) as EnvironmentModuleNode[]),","          )","          if (ssrHotUpdateOptions) {","            ssrHotUpdateOptions.modules = ssrHotUpdateOptions.modules.filter(","              (mod) =>","                filteredModules.some((mixedMod) => mod.id === mixedMod.id),","            )","            ssrHotUpdateOptions.modules.push(","              ...(filteredModules","                .filter(","                  (mixedMod) =>","                    !ssrHotUpdateOptions.modules.some(","                      (mod) => mod.id === mixedMod.id,","                    ),","                )","                .map((mixedMod) => mixedMod._ssrModule)","                .filter(Boolean) as EnvironmentModuleNode[]),","            )","          }","        }","      }","    }","  } catch (error) {","    if (isStale()) return","    hotMap.get(clientEnvironment)!.error = error","  }","","  for (const environment of environments) {","    if (environment.name === 'client') continue","    const hot = hotMap.get(environment)!","    const context = environment.pluginContainer.minimalContext","    try {","      for (const plugin of getSortedHotUpdatePlugins(environment)) {","        if (plugin.hotUpdate) {","          const filteredModules = await getPluginHookHandler(","            plugin,","            'hotUpdate',","          ).call(context, hot.options)","          if (isStale()) return","          if (filteredModules) {","            hot.options.modules = filteredModules","          }","        }","      }","    } catch (error) {","      if (isStale()) return","      hot.error = error","    }","  }","","  async function hmr(environment: DevEnvironment) {","    if (isStale()) return","    try {","      const { options, error } = hotMap.get(environment)!","      if (error) {","        throw error","      }","      if (!options.modules.length) {","        // html file cannot be hot updated","        if (file.endsWith('.html') && environment.name === 'client') {","          environment.logger.info(","            colors.green(`page reload `) + colors.dim(shortFile),","            {","              clear: true,","              timestamp: true,","            },","          )","          environment.hot.send({","            type: 'full-reload',","            path: config.server.middlewareMode","              ? '*'","              : '/' + normalizePath(path.relative(config.root, file)),","          })","        } else {","          // loaded but not in the module graph, probably not js","          debugHmr?.(","            `(${environment.name}) [no modules matched] ${colors.dim(shortFile)}`,","          )","        }","        return","      }","","      updateModules(environment, shortFile, options.modules, timestamp)","    } catch (err) {","      environment.hot.send({","        type: 'error',","        err: prepareError(err),","      })","    }","  }","","  if (isStale()) return","","  const hotUpdateEnvironments =","    server.config.server.hotUpdateEnvironments ??","    ((server, hmr) => {","      // Run HMR in parallel for all environments by default","      return Promise.all(","        Object.values(server.environments).map((environment) =>","          hmr(environment),","        ),","      )","    })","","  await hotUpdateEnvironments(server, hmr)","}"],"changed":[518,519,520,521,555,556,557,609,610,611,612],"removed":[{"before":518,"lines":["        const filteredModules = await getHookHandler(plugin.hotUpdate).call(","          clientContext,","          clientHotUpdateOptions,","        )"]},{"before":555,"lines":["        const filteredModules = await getHookHandler(","          plugin.handleHotUpdate!,"]},{"before":609,"lines":["          const filteredModules = await getHookHandler(plugin.hotUpdate).call(","            context,","            hot.options,","          )"]}],"truncated":false},"callers":[{"name":"_createServer","file":"packages/vite/src/node/server/index.ts","line":925,"call":true}],"callers_total":1,"flags":[{"level":"note","text":"No test changed with it (1 test already refers to it)"}]},{"name":"EnvironmentPluginContainer.hookParallel","kind":"method","file":"packages/vite/src/node/server/pluginContainer.ts","line":297,"end_line":320,"status":"changed","added":1,"removed":1,"code":{"start":297,"lines":["  // parallel, ignores returns","  private async hookParallel<H extends AsyncPluginHooks & ParallelPluginHooks>(","    hookName: H,","    context: (plugin: Plugin) => ThisType<FunctionPluginHooks[H]>,","    args: (plugin: Plugin) => Parameters<FunctionPluginHooks[H]>,","    condition?: (plugin: Plugin) => boolean | undefined,","  ): Promise<void> {","    const parallelPromises: Promise<unknown>[] = []","    for (const plugin of this.getSortedPlugins(hookName)) {","      // Don't throw here if closed, so buildEnd and closeBundle hooks can finish running","      if (condition && !condition(plugin)) continue","","      const hook = plugin[hookName]","      const handler: Function = getPluginHookHandler(plugin, hookName)","      if ((hook as { sequential?: boolean }).sequential) {","        await Promise.all(parallelPromises)","        parallelPromises.length = 0","        await handler.apply(context(plugin), args(plugin))","      } else {","        parallelPromises.push(handler.apply(context(plugin), args(plugin)))","      }","    }","    await Promise.all(parallelPromises)","  }"],"changed":[310],"removed":[{"before":310,"lines":["      const handler: Function = getHookHandler(hook)"]}],"truncated":false},"callers":[{"name":"EnvironmentPluginContainer.buildStart","file":"packages/vite/src/node/server/pluginContainer.ts","line":332,"call":true},{"name":"EnvironmentPluginContainer.watchChange","file":"packages/vite/src/node/server/pluginContainer.ts","line":627,"call":true},{"name":"EnvironmentPluginContainer._close","file":"packages/vite/src/node/server/pluginContainer.ts","line":655,"call":true}],"callers_total":3,"flags":[{"level":"warn","text":"Used outside this PR, and no test appears to refer to it"}]},{"name":"build","kind":"function","file":"packages/vite/src/node/build.ts","line":571,"end_line":582,"status":"unchanged","added":0,"removed":0,"code":{"start":571,"lines":["/**"," * Bundles a single environment for production."," * Returns a Promise containing the build result."," */","export async function build(","  inlineConfig: InlineConfig = {},","): Promise<RolldownOutput | RolldownOutput[] | RolldownWatcher> {","  const builder = await createBuilder(inlineConfig, true)","  const environment = Object.values(builder.environments)[0]","  if (!environment) throw new Error('No environment found')","  return builder.build(environment)","}"],"changed":[],"removed":[],"truncated":false},"callers_total":0},{"name":"createBuilder","kind":"function","file":"packages/vite/src/node/build.ts","line":1853,"end_line":2004,"status":"changed","added":1,"removed":1,"code":{"start":1853,"lines":["/**"," * Creates a ViteBuilder to orchestrate building multiple environments."," * @experimental"," */","export async function createBuilder(","  inlineConfig: InlineConfig = {},","  useLegacyBuilder: null | boolean = false,","): Promise<ViteBuilder> {","  const patchConfig = (resolved: ResolvedConfig) => {","    if (!(useLegacyBuilder ?? !resolved.builder)) return","","    // Until the ecosystem updates to use `environment.config.build` instead of `config.build`,","    // we need to make override `config.build` for the current environment.","    // We can deprecate `config.build` in ResolvedConfig and push everyone to upgrade, and later","    // remove the default values that shouldn't be used at all once the config is resolved","    const environmentName = resolved.build.ssr ? 'ssr' : 'client'","    ;(resolved.build as ResolvedBuildOptions) = {","      ...resolved.environments[environmentName].build,","    }","  }","  const config = await resolveConfigToBuild(inlineConfig, patchConfig)","  useLegacyBuilder ??= !config.builder","  const configBuilder = config.builder ?? resolveBuilderOptions({})!","","  const environments: Record<string, BuildEnvironment> = {}","","  const builder: ViteBuilder = {","    environments,","    config,","    async buildApp() {","      const pluginContext = new BasicMinimalPluginContext(","        { ...basePluginContextMeta, watchMode: false },","        config.logger,","      )","","      // order 'pre' and 'normal' hooks are run first, then config.builder.buildApp, then 'post' hooks","      let configBuilderBuildAppCalled = false","      for (const p of config.getSortedPlugins('buildApp')) {","        const hook = p.buildApp","        if (","          !configBuilderBuildAppCalled &&","          typeof hook === 'object' &&","          hook.order === 'post'","        ) {","          configBuilderBuildAppCalled = true","          await configBuilder.buildApp(builder)","        }","        const handler = getPluginHookHandler(p, 'buildApp')","        await handler.call(pluginContext, builder)","      }","      if (!configBuilderBuildAppCalled) {","        await configBuilder.buildApp(builder)","      }","      // fallback to building all environments if no environments have been built","      if (","        Object.values(builder.environments).every(","          (environment) => !environment.isBuilt,","        )","      ) {","        for (const environment of Object.values(builder.environments)) {","          await builder.build(environment)","        }","      }","    },","    async build(","      environment: BuildEnvironment,","    ): Promise<RolldownOutput | RolldownOutput[] | RolldownWatcher> {","      const output = await buildEnvironment(environment)","      environment.isBuilt = true","      return output","    },","    async runDevTools() {","      if (config.devtools) {","        try {","          const { runDevTools } = await import('@vitejs/devtools/integration')","          await runDevTools(builder)","        } catch (e) {","          config.logger.error(","            colors.red(","              `Failed to run Vite DevTools: ${e?.message || e?.stack}`,","            ),","            { error: e },","          )","        }","      }","    },","  }","","  async function setupEnvironment(name: string, config: ResolvedConfig) {","    const environment = await config.build.createEnvironment(name, config)","    await environment.init()","    environments[name] = environment","  }","","  if (useLegacyBuilder) {","    await setupEnvironment(config.build.ssr ? 'ssr' : 'client', config)","  } else {","    const environmentConfigs: [string, ResolvedConfig][] = []","    for (const environmentName of Object.keys(config.environments)) {","      // We need to resolve the config again so we can properly merge options","      // and get a new set of plugins for each build environment. The ecosystem","      // expects plugins to be run for the same environment once they are created","      // and to process a single bundle at a time (contrary to dev mode where","      // plugins are built to handle multiple environments concurrently).","      let environmentConfig = config","      if (!configBuilder.sharedConfigBuild) {","        const patchConfig = (resolved: ResolvedConfig) => {","          // Until the ecosystem updates to use `environment.config.build` instead of `config.build`,","          // we need to make override `config.build` for the current environment.","          // We can deprecate `config.build` in ResolvedConfig and push everyone to upgrade, and later","          // remove the default values that shouldn't be used at all once the config is resolved","          ;(resolved.build as ResolvedBuildOptions) = {","            ...resolved.environments[environmentName].build,","          }","        }","        const patchPlugins = (resolvedPlugins: Plugin[]) => {","          // Force opt-in shared plugins","          let j = 0","          for (let i = 0; i < resolvedPlugins.length; i++) {","            const environmentPlugin = resolvedPlugins[i]","            if (","              configBuilder.sharedPlugins ||","              environmentPlugin.sharedDuringBuild","            ) {","              for (let k = j; k < config.plugins.length; k++) {","                if (environmentPlugin.name === config.plugins[k].name) {","                  resolvedPlugins[i] = config.plugins[k]","                  j = k + 1","                  break","                }","              }","            }","          }","        }","        environmentConfig = await resolveConfigToBuild(","          inlineConfig,","          patchConfig,","          patchPlugins,","        )","      }","      environmentConfigs.push([environmentName, environmentConfig])","    }","    await Promise.all(","      environmentConfigs.map(","        async ([environmentName, environmentConfig]) =>","          await setupEnvironment(environmentName, environmentConfig),","      ),","    )","  }","","  return builder","}"],"changed":[1900],"removed":[{"before":1900,"lines":["        const handler = getHookHandler(hook)"]}],"truncated":false},"callers":[{"name":"packages/vite/src/node/cli.ts (top level)","file":"packages/vite/src/node/cli.ts","line":379,"call":true},{"name":"packages/vite/src/node/index.ts (top level)","file":"packages/vite/src/node/index.ts","line":39,"call":false},{"name":"startDefaultServe","file":"playground/vitestSetupUtils.ts","line":373,"call":true}],"callers_total":3}],"edges":[{"from":0,"to":1,"call":true,"lines":[2875]},{"from":1,"to":2,"call":true,"lines":[231]},{"from":3,"to":1,"call":true,"lines":[2916]},{"from":4,"to":1,"call":true,"lines":[1443]},{"from":5,"to":1,"call":true,"lines":[178]},{"from":6,"to":1,"call":true,"lines":[518,555,609]},{"from":7,"to":1,"call":true,"lines":[310]},{"from":8,"to":9,"call":true,"lines":[578]},{"from":9,"to":1,"call":true,"lines":[1900]},{"from":9,"to":8,"call":true,"lines":[1913]}],"flowchart":"flowchart TD\n  subgraph f0[\"packages/vite/src/node/config.ts\"]\n    n0[\"1. runConfigHook\"]\n    n3[\"4. runConfigEnvironmentHook\"]\n  end\n  subgraph f1[\"packages/vite/src/node/plugins/index.ts\"]\n    n1[\"2. getPluginHookHandler\"]\n    n2[\"3. tagPluginError\"]\n    n5[\"6. createPluginHookUtils\"]\n  end\n  subgraph f2[\"packages/vite/src/node/plugins/html.ts\"]\n    n4[\"5. resolveHtmlTransforms\"]\n  end\n  subgraph f3[\"packages/vite/src/node/server/hmr.ts\"]\n    n6[\"7. handleHMRUpdate\"]\n  end\n  subgraph f4[\"packages/vite/src/node/server/pluginContainer.ts\"]\n    n7[\"8. EnvironmentPluginContainer.hookParallel\"]\n  end\n  subgraph f5[\"packages/vite/src/node/build.ts\"]\n    n8[\"9. build\"]\n    n9[\"10. createBuilder\"]\n  end\n  n0 --> n1\n  n1 --> n2\n  n3 --> n1\n  n4 --> n1\n  n5 --> n1\n  n6 --> n1\n  n7 --> n1\n  n8 --> n9\n  n9 --> n1\n  n9 --> n8\n  classDef new fill:#d3f9d8,stroke:#2b8a3e,color:#000\n  classDef changed fill:#fff3bf,stroke:#e67700,color:#000\n  classDef unchanged fill:#f1f3f5,stroke:#868e96,color:#000,stroke-dasharray:4 3\n  class n1,n2 new\n  class n0,n3,n4,n5,n6,n7,n9 changed\n  class n8 unchanged\n","sequences":[{"entry":"runConfigHook","mermaid":"sequenceDiagram\n  participant caller as Caller\n  participant p0 as config.ts\n  participant p1 as index.ts\n  caller->>p0: runConfigHook() [changed]\n  loop for (const p of getSortedPluginsByHook('config', plugins))\n    p0->>p1: getPluginHookHandler() [new]\n    p1->>p1: tagPluginError() [new]\n  end\n","steps":[{"from":null,"to":0,"line":2859},{"from":0,"to":1,"line":2875},{"from":1,"to":2,"line":231}]},{"entry":"runConfigEnvironmentHook","mermaid":"sequenceDiagram\n  participant caller as Caller\n  participant p0 as config.ts\n  participant p1 as index.ts\n  caller->>p0: runConfigEnvironmentHook() [changed]\n  loop for (const p of getSortedPluginsByHook('configEnvironment', …\n    p0->>p1: getPluginHookHandler() [new]\n    p1->>p1: tagPluginError() [new]\n  end\n","steps":[{"from":null,"to":3,"line":2903},{"from":3,"to":1,"line":2916},{"from":1,"to":2,"line":231}]},{"entry":"resolveHtmlTransforms","mermaid":"sequenceDiagram\n  participant caller as Caller\n  participant p0 as html.ts\n  participant p1 as index.ts\n  caller->>p0: resolveHtmlTransforms() [changed]\n  loop for (const plugin of plugins)\n    p0->>p1: getPluginHookHandler() [new]\n    p1->>p1: tagPluginError() [new]\n  end\n","steps":[{"from":null,"to":4,"line":1428},{"from":4,"to":1,"line":1443},{"from":1,"to":2,"line":231}]},{"entry":"createPluginHookUtils","mermaid":"sequenceDiagram\n  participant caller as Caller\n  participant p0 as index.ts\n  caller->>p0: createPluginHookUtils() [changed]\n  p0->>p0: getPluginHookHandler() [new]\n  p0->>p0: tagPluginError() [new]\n","steps":[{"from":null,"to":5,"line":160},{"from":5,"to":1,"line":178},{"from":1,"to":2,"line":231}]}],"tests":["packages/vite/src/node/__tests__/plugins/hooks.spec.ts"],"run_tests":["packages/vite/src/node/__tests__/build.spec.ts","packages/vite/src/node/__tests__/environment.spec.ts","packages/vite/src/node/__tests__/plugins/hooks.spec.ts","packages/vite/src/node/server/__tests__/hmr.spec.ts"]}],"isolated":[],"tests":[],"isolated_run_tests":[],"test_lines":{"packages/vite/src/node/__tests__/build.spec.ts":942,"packages/vite/src/node/__tests__/environment.spec.ts":168,"packages/vite/src/node/__tests__/plugins/hooks.spec.ts":92,"packages/vite/src/node/server/__tests__/hmr.spec.ts":34},"deleted":[],"unlinked_requests":[],"other_files":[],"history":{"packages/vite/src/node/__tests__/plugins/hooks.spec.ts":{"commits":4,"authors":3,"top":"翠","last":1787380614},"packages/vite/src/node/build.ts":{"commits":45,"authors":16,"top":"翠","last":1794807347},"packages/vite/src/node/config.ts":{"commits":56,"authors":20,"top":"翠","last":1794470442},"packages/vite/src/node/plugins/html.ts":{"commits":27,"authors":12,"top":"翠","last":1794910549},"packages/vite/src/node/plugins/index.ts":{"commits":16,"authors":9,"top":"翠","last":1794470442},"packages/vite/src/node/server/hmr.ts":{"commits":9,"authors":5,"top":"翠","last":1788757823},"packages/vite/src/node/server/pluginContainer.ts":{"commits":10,"authors":7,"top":"翠","last":1793345800}}}</script>
+<script>window.__prflowHost={"prUrl": "https://github.com/vitejs/vite/pull/24107", "checks": "SUCCESS", "decision": "APPROVED", "description": {"title": "feat: add plugin name to hook errors", "author": "materwelonDhruv", "at": "2026-11-16T06:38:46Z", "body": "Fixes #23958\n\nHooks that vite calls itself now set `plugin` and `hook` on whatever they throw, and the message gets the `[plugin]` prefix through `enhanceRollupError`.\n\nIf an error already has a `plugin` I've left it alone. That way a css plugin's error thrown from `ssrLoadModule` inside some framework's `configureServer` still points at the css plugin as an example.\n\n@sapphi-red I didn't touch dev `resolveId` / `load` / `transform` since those run once per module. Should those get it too, or is this fine for now? I wasn't too sure about perf. Or if it's needed? Well it might be needed since plugins can indeed throw there as well. But just asking first yea.\n\nUsed Claude \ud83d\udc4d\ud83c\udffb. I decided what to do and how to do it and let it work on the code. Ofc, reviewed it myself afterwards.", "html": "<p dir=\"auto\"><span class=\"issue-keyword tooltipped tooltipped-se\" aria-label=\"This pull request closes issue #23958.\">Fixes<\/span> <a class=\"issue-link js-issue-link\" data-error-text=\"Failed to load title\" data-id=\"6131001625\" data-permission-text=\"Title is private\" data-url=\"https://github.com/vitejs/vite/issues/23958\" data-hovercard-type=\"issue\" data-hovercard-url=\"/vitejs/vite/issues/23958/hovercard\" href=\"https://github.com/vitejs/vite/issues/23958\">#23958<\/a><\/p>\n<p dir=\"auto\">Hooks that vite calls itself now set <code class=\"notranslate\">plugin<\/code> and <code class=\"notranslate\">hook<\/code> on whatever they throw, and the message gets the <code class=\"notranslate\">[plugin]<\/code> prefix through <code class=\"notranslate\">enhanceRollupError<\/code>.<\/p>\n<p dir=\"auto\">If an error already has a <code class=\"notranslate\">plugin<\/code> I've left it alone. That way a css plugin's error thrown from <code class=\"notranslate\">ssrLoadModule<\/code> inside some framework's <code class=\"notranslate\">configureServer<\/code> still points at the css plugin as an example.<\/p>\n<p dir=\"auto\"><a class=\"user-mention notranslate\" data-hovercard-type=\"user\" data-hovercard-url=\"/users/sapphi-red/hovercard\" data-octo-click=\"hovercard-link-click\" data-octo-dimensions=\"link_type:self\" href=\"https://github.com/sapphi-red\">@sapphi-red<\/a> I didn't touch dev <code class=\"notranslate\">resolveId<\/code> / <code class=\"notranslate\">load<\/code> / <code class=\"notranslate\">transform<\/code> since those run once per module. Should those get it too, or is this fine for now? I wasn't too sure about perf. Or if it's needed? Well it might be needed since plugins can indeed throw there as well. But just asking first yea.<\/p>\n<p dir=\"auto\">Used Claude \ud83d\udc4d\ud83c\udffb. I decided what to do and how to do it and let it work on the code. Ofc, reviewed it myself afterwards.<\/p>"}, "discussion": [], "ci": {"issues": [{"number": 23958, "state": "CLOSED", "title": "Errors thrown in `config`, `configResolved`, `configureServer` or a dev server's `buildStart` don't say which plugin threw", "url": "https://github.com/vitejs/vite/issues/23958"}]}};addEventListener('load',()=>setTimeout(()=>{const r=document.querySelector('.row[data-key="f0:1"]');if(r){r.click();scrollTo(0,0)}}))</script><script type="module">
+const R = JSON.parse(document.getElementById('data').textContent);
+const KIND = {module:'top-level code',function:'function',method:'method',class:'class',struct:'struct',interface:'interface',trait:'trait',type:'type',enum:'enum',const:'const',namespace:'namespace',impl:'impl block',style:'style rule',key:'YAML key',block:'Terraform block'};
+const main = document.getElementById('main'), panel = document.getElementById('code');
+// Append to the page, leaving out anything that is not there (the DOM would print "null").
+const add = (...kids) => main.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
+// Inside a VS Code webview, line links are handled by the extension and the theme follows the editor.
+const vsc = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
+// Light or dark. VS Code marks the page and sets its theme colours a moment after the page
+// starts, and can change them later, so this is re-read whenever either changes.
+let dark = false;
+let retheme = null;
+function readTheme() {
+  const c = document.body.classList;
+  if (c.contains('vscode-light') || c.contains('vscode-high-contrast-light')) return false;
+  if (c.contains('vscode-dark') || c.contains('vscode-high-contrast')) return true;
+  // Not marked (yet): go by how dark the editor background actually is.
+  const m = /^#([0-9a-f]{6})/i.exec(getComputedStyle(document.documentElement).getPropertyValue('--vscode-editor-background').trim());
+  if (m) {
+    const n = parseInt(m[1], 16);
+    return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 < 0.5;
+  }
+  return matchMedia('(prefers-color-scheme: dark)').matches;
+}
+function applyTheme() {
+  const now = readTheme(), was = document.documentElement.dataset.theme;
+  dark = now;
+  document.documentElement.dataset.theme = now ? 'dark' : 'light';
+  if (was && was !== document.documentElement.dataset.theme && retheme) retheme();
+}
+applyTheme();
+new MutationObserver(applyTheme).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+// A host (the VS Code extension) can add controls marked data-post; their value is sent to it on change.
+document.addEventListener('change', e => {
+  const el = e.target.closest && e.target.closest('[data-post]');
+  if (el && vsc) vsc.postMessage({ type: el.dataset.post, value: el.value });
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('button[data-post]');
+  if (b && vsc) {
+    if (b.hasAttribute('data-lock')) b.disabled = true;
+    vsc.postMessage({ type: b.dataset.post });
+    return;
+  }
+  const c = e.target.closest && e.target.closest('a[data-comment]');
+  if (c && vsc) {
+    e.preventDefault();
+    openComment(c.dataset.comment, +c.dataset.line, e.shiftKey);
+    return;
+  }
+  const d = e.target.closest && e.target.closest('a[data-diff]');
+  if (d && vsc) {
+    e.preventDefault();
+    vsc.postMessage({ type: 'diff', file: d.dataset.diff, line: +d.dataset.line });
+    return;
+  }
+  const a = e.target.closest && e.target.closest('a[data-file]');
+  if (a && vsc) {
+    e.preventDefault();
+    vsc.postMessage({ type: 'open', file: a.dataset.file, line: +a.dataset.line });
+  }
+});
+document.title = `PR flow: ${R.base} → ${R.head}`;
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+}
+// Long dotted names may wrap after a dot, not mid-word.
+const dotted = name => name.split('.').flatMap((part, i, all) => i < all.length - 1 ? [part + '.', h('wbr', {})] : [part]);
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const base = f => f.slice(f.lastIndexOf('/') + 1), dir = f => f.slice(0, Math.max(0, f.lastIndexOf('/')));
+const lines = s => s.end_line > s.line ? `${s.line}–${s.end_line}` : `${s.line}`;
+// Status and line counts, e.g. "changed  +20  −3". Unchanged symbols are context and show neither.
+const delta = s => s.status === 'unchanged'
+  ? h('span', { class: 'delta' }, h('span', { class: 's' }, 'unchanged'))
+  : h('span', { class: 'delta' }, h('span', { class: 's' }, s.status), h('span', { class: 'p' + (s.added ? '' : ' z') }, `+${s.added}`), h('span', { class: 'm' + (s.removed ? '' : ' z') }, `−${s.removed}`));
+
+// Enough colour to read code by: comments, strings, numbers and keywords. Line by line, so a
+// multi-line comment or string is only tinted where it starts.
+const KEYWORDS = 'abstract as async await break case catch class const continue def default defer delete do elif else enum export extends false finally fn for from func function go if impl implements import in instanceof interface is let match mod mut new nil None null of package private protected pub public readonly return self static struct super switch this throw trait true try type typeof undefined use var void where while with yield';
+const TOKEN = new RegExp(String.raw`(\/\/.*$|\/\*.*?(?:\*\/|$)|^\s*#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + '`(?:\\\\.|[^`\\\\])*`' + String.raw`)|\b(\d[\d_]*(?:\.\d+)?)\b|\b(${KEYWORDS.split(' ').join('|')})\b`, 'g');
+function tint(text) {
+  const out = [];
+  let last = 0;
+  for (const m of text.matchAll(TOKEN)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(h('span', { class: m[1] ? 'tc' : m[2] ? 'ts' : m[3] ? 'tn' : 'tk' }, m[0]));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out.length ? out : ' ';
+}
+function editorUrl(file, line) {
+  if (vsc) return '#';
+  if (!R.editor) return null;
+  return `${R.editor}://file/${encodeURI((R.root + '/' + file).replace(/^\/+/, ''))}:${line}`;
+}
+function lookup(key) {
+  const [group, i] = key.split(':');
+  if (group === 'iso') return { sym: R.isolated[i], flow: null, idx: +i };
+  if (group === 'test') return { sym: R.tests[i], flow: null, idx: +i };
+  const flow = R.flows[+group.slice(1)];
+  return { sym: flow.symbols[i], flow, idx: +i, fi: +group.slice(1) };
+}
+
+// ---- Commenting on a line, written right under it. The host posts it and reports back.
+const waiting = {};
+// Ask the host to do something and wait for its answer.
+function ask(type, payload) {
+  return new Promise(resolve => {
+    const id = String(Date.now()) + Math.random();
+    waiting[id] = resolve;
+    vsc.postMessage({ type, id, ...payload });
+  });
+}
+window.addEventListener('message', e => {
+  const m = e.data || {};
+  if (m.id && waiting[m.id]) { waiting[m.id](m); delete waiting[m.id]; return; }
+  if (m.type === 'viewedState' && Array.isArray(m.viewed)) applyViewed(m.viewed);
+  if (m.type === 'linksReady' && !document.querySelector('.banner.links')) {
+    main.prepend(h('div', { class: 'banner links' }, 'Exact links from the editor are ready. Showing them reloads the report, so post or copy a comment you are writing first.', h('button', { 'data-post': 'upgrade', 'data-lock': '' }, 'Show them')));
+  }
+  if (m.type === 'prUpdated' && !document.querySelector('.banner')) {
+    main.prepend(h('div', { class: 'banner' }, m.text || 'This pull request has changed on GitHub.', h('button', { 'data-post': 'reload', 'data-lock': '' }, 'Reload')));
+  }
+  if (m.type === 'reveal') {
+    const key = findSymbol(m.file, m.line);
+    if (!key) { vsc.postMessage({ type: 'notInReport', file: m.file, line: m.line }); return; }
+    const fi = /^f(\d+):/.exec(key);
+    if (fi && showOrder[+fi[1]]) showOrder[+fi[1]]();
+    select(key, m.line);
+    const row = document.querySelector(`.row[data-key="${key}"]`);
+    if (row) row.scrollIntoView({ block: 'center' });
+  }
+});
+const showOrder = [];
+// The changed symbol that holds a line, preferring the smallest.
+function findSymbol(file, line) {
+  let best = null;
+  const consider = (s, key) => {
+    if (s.file === file && line >= s.line && line <= s.end_line && (!best || s.end_line - s.line < best.size)) best = { key, size: s.end_line - s.line };
+  };
+  R.flows.forEach((f, fi) => f.symbols.forEach((s, i) => consider(s, `f${fi}:${i}`)));
+  R.isolated.forEach((s, i) => consider(s, `iso:${i}`));
+  R.tests.forEach((s, i) => consider(s, `test:${i}`));
+  return best && best.key;
+}
+// The comment being written: its box and the lines it covers. Shift-clicking another + extends it.
+let draft = null;
+function openComment(file, line, extend) {
+  const rowFor = n => [...panel.querySelectorAll('.ln')].find(r => { const a = r.querySelector('a.n'); return a && a.dataset.file === file && +a.dataset.line === n; });
+  if (!rowFor(line)) return;
+  const live = draft && draft.box.isConnected && draft.file === file;
+  if (live && extend) {
+    draft.start = Math.min(draft.start, line);
+    draft.end = Math.max(draft.end, line);
+  } else if (live && line >= draft.start && line <= draft.end) {
+    draft.area.focus();
+    return;
+  } else {
+    if (draft && draft.box.isConnected) draft.close();
+    const area = h('textarea', {});
+    const status = h('span', {});
+    const queue = h('button', { class: 'go2', title: 'Keep it with your other comments and post them together when you submit your review' }, 'Add to review');
+    const post = h('button', { title: 'Post this one comment straight away' }, 'Post now');
+    const suggest = h('button', { title: 'Offer replacement code the author can accept with one click' }, 'Suggest a change');
+    const cancel = h('button', {}, 'Cancel');
+    const box = h('div', { class: 'cbox' }, area, h('div', { class: 'acts' }, queue, post, suggest, cancel, status));
+    const d = draft = { box, area, file, start: line, end: line, marked: [] };
+    d.close = () => { d.marked.forEach(r => r.classList.remove('picked')); box.remove(); };
+    d.hint = () => {
+      status.className = '';
+      status.textContent = 'Shift-click another + to cover more lines.';
+    };
+    queue.addEventListener('click', () => {
+      const body = area.value.trim();
+      if (!body) { status.className = 'err'; status.textContent = 'Write something first.'; area.focus(); return; }
+      pending.push({ id: String(Date.now()) + Math.random(), file, line: d.end, startLine: d.start, body });
+      savePending();
+      d.close();
+      draft = null;
+      if (shown) lineNotes(shown, panel.querySelector('.src-in'));
+    });
+    suggest.addEventListener('click', () => {
+      // GitHub shows this block as a diff against the covered lines, with a button to apply it.
+      const code = shown && shown.code ? shown.code.lines.slice(d.start - shown.code.start, d.end - shown.code.start + 1).join('\n') : '';
+      area.value += (area.value && !area.value.endsWith('\n') ? '\n' : '') + '```suggestion\n' + code + '\n```\n';
+      area.focus();
+    });
+    const send = () => {
+      const body = area.value.trim();
+      if (!body) { status.className = 'err'; status.textContent = 'Write something first.'; area.focus(); return; }
+      queue.disabled = suggest.disabled = post.disabled = cancel.disabled = area.disabled = true;
+      status.className = '';
+      status.textContent = 'Posting…';
+      ask('comment', { file, line: d.end, startLine: d.start, body }).then(result => {
+        if (result.ok) {
+          d.marked.forEach(r => r.classList.remove('picked'));
+          if (draft === d) draft = null;
+          box.className = 'cbox done';
+          box.replaceChildren(h('p', {}, body), 'Posted on the pull request. ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+        } else {
+          queue.disabled = suggest.disabled = post.disabled = cancel.disabled = area.disabled = false;
+          status.className = 'err';
+          status.replaceChildren(result.error || 'Could not post the comment.', ' ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+        }
+      });
+    };
+    post.addEventListener('click', send);
+    cancel.addEventListener('click', d.close);
+    area.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); queue.click(); }
+      if (e.key === 'Escape') d.close();
+    });
+  }
+  // Show which lines the comment covers, and sit the box under the last of them.
+  const d = draft;
+  d.marked.forEach(r => r.classList.remove('picked'));
+  d.marked = [];
+  for (let n = d.start; n <= d.end; n++) { const r = rowFor(n); if (r) { r.classList.add('picked'); d.marked.push(r); } }
+  const label = d.start === d.end ? `line ${d.end}` : `lines ${d.start} to ${d.end}`;
+  d.area.placeholder = `Comment on ${label}`;
+  d.area.setAttribute('aria-label', `Comment on ${label}`);
+  d.hint();
+  rowFor(d.end).after(d.box);
+  d.area.focus();
+}
+
+// ---- Review progress: which symbols you have ticked off. A tick is dropped when the
+// symbol's code changes, so new commits bring it back for another look.
+const HOST = window.__prflowHost || {};
+const STORE = `prflow:${R.root}:${R.base}`;
+
+// ---- Your review of the pull request: comments waiting to be posted together, and the
+// conversations already on it.
+const canReview = !!(vsc && HOST.prUrl);
+let pending = Array.isArray(HOST.pending) ? HOST.pending.slice() : [];
+const threads = Array.isArray(HOST.threads) ? HOST.threads : [];
+// What CI found: failing checks, the lines they point at, and the issues this pull request closes.
+const ci = { failing: [], problems: [], issues: [], ...(HOST.ci || {}) };
+const ciIn = s => ci.problems.filter(p => p.path === s.file && p.line >= s.line && p.line <= s.end_line);
+let shown = null;
+const reviewList = h('div', {}), reviewStatus = h('span', {});
+const reviewSummary = h('textarea', { placeholder: 'Overall comment (optional, needed to request changes)', 'aria-label': 'Overall review comment' });
+function savePending() {
+  vsc.postMessage({ type: 'pending', value: pending });
+  refreshReview();
+}
+function removePending(id) {
+  pending = pending.filter(p => p.id !== id);
+  savePending();
+  if (shown) lineNotes(shown, panel.querySelector('.src-in'));
+}
+// Swap a waiting comment for a box to rewrite it in. `host` is the element that shows it.
+function editPending(p, host) {
+  const area = h('textarea', { 'aria-label': 'Edit comment' });
+  area.value = p.body;
+  const save = h('button', { class: 'go2' }, 'Save'), stop = h('button', {}, 'Cancel'), note = h('span', {});
+  const done = () => { refreshReview(); if (shown) lineNotes(shown, panel.querySelector('.src-in')); };
+  save.addEventListener('click', () => {
+    const body = area.value.trim();
+    if (!body) { note.className = 'err'; note.textContent = 'Write something, or cancel and remove the comment.'; area.focus(); return; }
+    p.body = body;
+    vsc.postMessage({ type: 'pending', value: pending });
+    done();
+  });
+  stop.addEventListener('click', done);
+  area.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save.click(); }
+    if (e.key === 'Escape') done();
+  });
+  host.classList.add('editing');
+  host.replaceChildren(area, h('div', { class: 'acts' }, save, stop, note));
+  area.focus();
+}
+// Folded until there is something in it, so the flows start higher up the page.
+const reviewBox = h('details', { class: 'review' }), reviewCount = h('span', { class: 'note' });
+function refreshReview() {
+  reviewCount.textContent = pending.length ? `${plural(pending.length, 'comment')} waiting` : 'Approve, request changes or send comments';
+  if (pending.length) reviewBox.open = true;
+  reviewList.replaceChildren(pending.length
+    ? h('ul', { class: 'pending' }, pending.map(p => { const li = h('li', {},
+        h('button', { class: 'at', title: 'Show this line', onclick: () => { const key = findSymbol(p.file, p.line); if (key) select(key, p.line); } }, `${base(p.file)}:${p.startLine && p.startLine < p.line ? p.startLine + '-' : ''}${p.line}`),
+        h('span', { class: 'txt' }, p.body),
+        h('span', {}, h('button', { class: 'rm', onclick: () => editPending(p, li) }, 'Edit'), ' ', h('button', { class: 'rm', onclick: () => removePending(p.id) }, 'Remove'))); return li; }))
+    : h('p', { class: 'note', style: 'margin:0 0 .75rem' }, 'No comments waiting. Press + on a changed line and choose Add to review.'));
+}
+async function submitReview(event, buttons) {
+  buttons.forEach(b => { b.disabled = true; });
+  reviewStatus.className = '';
+  reviewStatus.textContent = 'Submitting…';
+  const result = await ask('submitReview', { event, body: reviewSummary.value.trim(), comments: pending });
+  buttons.forEach(b => { b.disabled = false; });
+  if (result.ok) {
+    pending = [];
+    reviewSummary.value = '';
+    refreshReview();
+    reviewStatus.className = 'ok';
+    reviewStatus.replaceChildren('Review submitted. ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+    if (shown) lineNotes(shown, panel.querySelector('.src-in'));
+  } else {
+    reviewStatus.className = 'err';
+    reviewStatus.replaceChildren(result.error || 'Could not submit the review.', ' ', result.url ? h('a', { href: result.url }, 'Open on GitHub') : '');
+  }
+}
+function reviewPanel() {
+  const buttons = [['COMMENT', 'Submit comments'], ['APPROVE', 'Approve'], ['REQUEST_CHANGES', 'Request changes']].map(([event, label]) => h('button', {}, label));
+  buttons.forEach((b, i) => b.addEventListener('click', () => submitReview(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'][i], buttons)));
+  refreshReview();
+  reviewBox.append(h('summary', {}, 'Your review', reviewCount), reviewList, reviewSummary, h('div', { class: 'acts' }, buttons, reviewStatus));
+  return reviewBox;
+}
+// The pull request's description and the comments that are not tied to a line.
+// ---- Markdown as GitHub rendered it (bodyHTML). GitHub already sanitises it; this page can post reviews,
+// so it is filtered again here to an allow-list of tags and attributes before it is shown.
+const MD_TAGS = new Set(['a', 'abbr', 'b', 'blockquote', 'br', 'code', 'dd', 'del', 'details', 'div', 'dl', 'dt', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'hr', 'i', 'img', 'input', 'ins', 'kbd', 'li', 'ol', 'p', 'pre', 's', 'span', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul']);
+const MD_DROP = new Set(['script', 'style', 'iframe', 'object', 'embed', 'form', 'svg', 'math', 'template', 'link', 'meta', 'base', 'button', 'textarea', 'select', 'video', 'audio', 'source', 'frame', 'frameset', 'noscript']);
+const MD_ATTRS = { a: ['href', 'title'], img: ['src', 'alt', 'title', 'width', 'height'], td: ['align', 'colspan', 'rowspan'], th: ['align', 'colspan', 'rowspan'], ol: ['start'], details: ['open'], input: ['type', 'checked'] };
+function markdown(html) {
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+  const clean = node => {
+    for (const el of [...node.children]) {
+      const tag = el.tagName.toLowerCase();
+      if (MD_DROP.has(tag)) { el.remove(); continue; }
+      clean(el);
+      // Unknown tags (GitHub's g-emoji, for one) keep their text.
+      if (!MD_TAGS.has(tag)) { el.replaceWith(...el.childNodes); continue; }
+      for (const a of [...el.attributes]) {
+        const ok = (MD_ATTRS[tag] || []).includes(a.name);
+        if (!ok) el.removeAttribute(a.name);
+      }
+      if (tag === 'a') {
+        const href = el.getAttribute('href') || '';
+        if (!/^(https?:|mailto:)/i.test(href)) el.removeAttribute('href');
+      }
+      if (tag === 'img' && !/^https:/i.test(el.getAttribute('src') || '')) el.remove();
+      // Task-list boxes show their state but cannot be ticked here.
+      if (tag === 'input') {
+        if (el.getAttribute('type') !== 'checkbox') { el.remove(); continue; }
+        el.setAttribute('disabled', '');
+      }
+    }
+  };
+  const root = doc.body.firstElementChild;
+  clean(root);
+  const out = h('div', { class: 'md' });
+  out.append(...root.childNodes);
+  return out;
+}
+// A comment's body: GitHub's rendering when there is one, else the text as written.
+const commentBody = c => (c.html ? markdown(c.html) : c.body ? h('p', {}, c.body) : null);
+
+function discussionPanel() {
+  const d = HOST.description, items = Array.isArray(HOST.discussion) ? HOST.discussion : [];
+  if (!d && !items.length) return null;
+  const VERDICT = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes', COMMENTED: 'reviewed', DISMISSED: 'review dismissed' };
+  const entry = c => h('div', { class: 'cmt' }, h('span', { class: 'who' }, c.author), c.state ? [' ', h('span', {}, VERDICT[c.state] || '')] : null, ' ', h('span', { class: 'note' }, when(c.at)),
+    c.url ? [' ', h('a', { class: 'note', href: c.url }, 'Open on GitHub')] : null, commentBody(c));
+  const list = h('div', {}, items.map(entry));
+  const count = h('span', {}, plural(items.length, 'comment'));
+  const area = h('textarea', { placeholder: 'Comment on the pull request as a whole', 'aria-label': 'Comment on the pull request' });
+  const send = h('button', {}, 'Comment'), note = h('span', {});
+  send.addEventListener('click', async () => {
+    const body = area.value.trim();
+    if (!body) { note.className = 'err'; note.textContent = 'Write something first.'; area.focus(); return; }
+    send.disabled = area.disabled = true;
+    note.className = '';
+    note.textContent = 'Posting…';
+    const result = await ask('issueComment', { body });
+    send.disabled = area.disabled = false;
+    if (result.ok) {
+      items.push({ author: 'You', at: new Date().toISOString(), body, url: result.url });
+      list.append(entry(items[items.length - 1]));
+      count.textContent = plural(items.length, 'comment');
+      area.value = '';
+      note.className = 'ok';
+      note.textContent = 'Posted.';
+    } else {
+      note.className = 'err';
+      note.textContent = result.error || 'Could not post the comment.';
+    }
+  });
+  const box = h('details', { class: 'review' });
+  const wide = h('button', { class: 'wide', title: 'Read the description and comments in the whole window', onclick: e => {
+    e.preventDefault();
+    const was = box.open;
+    box.open = true;
+    openFull(box, `Description and ${count.textContent}`, true);
+    full.addEventListener('close', () => { box.open = was; }, { once: true });
+  } }, 'Full window');
+  box.append(h('summary', {}, 'Description and ', count, wide),
+    d ? h('div', { class: 'cmt' }, h('span', { class: 'who' }, d.author), ' ', h('span', { class: 'note' }, when(d.at)), d.html || d.body ? commentBody(d) : h('p', {}, 'No description.')) : null,
+    list, area, h('div', { class: 'acts' }, send, note));
+  return box;
+}
+const when = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); };
+// Conversations and waiting comments, placed under the lines they are about.
+function lineNotes(sym, inner) {
+  if (!inner || !sym.code) return;
+  inner.querySelectorAll('.cbox.thread, .cbox.pending, .cbox.ci').forEach(b => b.remove());
+  const last = sym.code.start + sym.code.lines.length - 1;
+  const rowAt = n => [...inner.querySelectorAll('.ln')].find(r => { const a = r.querySelector('a.n'); return a && +a.dataset.line === n; });
+  for (const t of threads.filter(t => t.path === sym.file && t.line >= sym.code.start && t.line <= last)) {
+    const row = rowAt(t.line);
+    if (!row) continue;
+    const list = h('div', {}, t.comments.map(c => h('div', { class: 'cmt' }, h('span', { class: 'who' }, c.author), ' ', h('span', { class: 'note' }, when(c.at)), commentBody(c))));
+    const acts = h('div', { class: 'acts' });
+    const reply = h('button', { class: 'link' }, 'Reply');
+    reply.addEventListener('click', () => {
+      const area = h('textarea', { placeholder: 'Reply', 'aria-label': 'Reply' }), send = h('button', { class: 'go2' }, 'Post reply'), stop = h('button', {}, 'Cancel'), note = h('span', {});
+      const form = h('div', {}, area, h('div', { class: 'acts' }, send, stop, note));
+      acts.before(form);
+      reply.hidden = true;
+      area.focus();
+      stop.addEventListener('click', () => { form.remove(); reply.hidden = false; });
+      send.addEventListener('click', async () => {
+        const body = area.value.trim();
+        if (!body) { note.className = 'err'; note.textContent = 'Write something first.'; return; }
+        send.disabled = stop.disabled = area.disabled = true;
+        note.className = '';
+        note.textContent = 'Posting…';
+        const result = await ask('reply', { commentId: t.replyTo, body });
+        if (result.ok) {
+          t.comments.push({ author: 'You', at: new Date().toISOString(), body });
+          list.append(h('div', { class: 'cmt' }, h('span', { class: 'who' }, 'You'), h('p', {}, body)));
+          form.remove();
+          reply.hidden = false;
+        } else {
+          send.disabled = stop.disabled = area.disabled = false;
+          note.className = 'err';
+          note.textContent = result.error || 'Could not post the reply.';
+        }
+      });
+    });
+    const state = h('span', {});
+    const flip = t.id && (t.resolved ? t.canUnresolve : t.canResolve) ? h('button', { class: 'link' }, t.resolved ? 'Unresolve' : 'Resolve conversation') : null;
+    if (flip) flip.addEventListener('click', async () => {
+      flip.disabled = true;
+      const result = await ask('resolve', { threadId: t.id, resolved: !t.resolved });
+      if (result.ok) {
+        t.resolved = !t.resolved;
+        lineNotes(sym, inner);
+        refreshProgress();
+      } else {
+        flip.disabled = false;
+        state.className = 'err';
+        state.textContent = result.error || 'Could not change the conversation.';
+      }
+    });
+    acts.append(t.outdated ? h('span', {}, 'On an earlier version of this code') : '', t.replyTo ? reply : '', flip || '', t.url ? h('a', { href: t.url }, 'Open on GitHub') : '', state);
+    // A resolved conversation stays folded until asked for.
+    row.after(t.resolved
+      ? h('details', { class: 'cbox thread' }, h('summary', {}, `Resolved conversation, ${plural(t.comments.length, 'comment')}`), list, acts)
+      : h('div', { class: 'cbox thread' }, list, acts));
+  }
+  for (const p of ci.problems.filter(p => p.path === sym.file && p.line >= sym.code.start && p.line <= last)) {
+    const row = rowAt(p.line);
+    if (row) row.after(ciBox(p));
+  }
+  for (const p of pending.filter(p => p.file === sym.file && p.line >= sym.code.start && p.line <= last)) {
+    const row = rowAt(p.line);
+    if (!row) continue;
+    const box = h('div', { class: 'cbox pending' }, h('p', {}, p.body), h('div', { class: 'acts' }, h('span', {}, 'Waiting in your review, not posted yet.'),
+      h('button', { class: 'link', onclick: () => editPending(p, box) }, 'Edit'), h('button', { class: 'link', onclick: () => removePending(p.id) }, 'Remove')));
+    row.after(box);
+  }
+}
+function ciBox(p) {
+  const head = p.title && p.title !== p.path ? p.title : p.level === 'error' ? 'Failed in CI' : 'CI warning';
+  return h('div', { class: 'cbox ci ' + p.level }, h('p', { class: 'who' }, head), h('pre', {}, p.message),
+    h('div', { class: 'acts' }, h('span', {}, p.checks.join(', ')), p.url ? h('a', { href: p.url }, 'Open the check') : null));
+}
+const threadsIn = s => threads.filter(t => t.path === s.file && t.line >= s.line && t.line <= s.end_line);
+function talkText(s) {
+  const all = threadsIn(s), open = all.filter(t => !t.resolved).length;
+  return open ? `${open} open ${open === 1 ? 'conversation' : 'conversations'}` : `${plural(all.length, 'conversation')}, resolved`;
+}
+// A tick is kept per file and name. Two symbols can share both (a type and a value, a CSS class in two rules),
+// so the later ones by line get #2, #3, or ticking one would untick the other.
+const ids = new Map(), seenIds = {};
+for (const s of [...R.flows.flatMap(f => f.symbols), ...R.isolated, ...R.tests].sort((a, b) => a.line - b.line)) {
+  const k = `${s.file}::${s.name}`;
+  seenIds[k] = (seenIds[k] || 0) + 1;
+  ids.set(s, seenIds[k] > 1 ? `${k}#${seenIds[k]}` : k);
+}
+const symId = s => ids.get(s);
+function symHash(s) {
+  const text = s.code ? s.code.lines.join('\n') + '|' + s.code.changed.join(',') : `${s.added}:${s.removed}`;
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
+  return String(hash);
+}
+let reviewed = {};
+try {
+  reviewed = HOST.reviewed || JSON.parse(localStorage.getItem(STORE) || '{}') || {};
+} catch (e) { /* storage is unavailable here; ticks last until the page closes */ }
+const isReviewed = s => reviewed[symId(s)] === symHash(s);
+// Ticked earlier, but its code is different now.
+const isStale = s => reviewed[symId(s)] != null && !isReviewed(s);
+const filter = { text: '', hideDone: false, hideContext: false };
+const reviewable = s => s.status !== 'unchanged';
+function saveReviewed() {
+  if (vsc) vsc.postMessage({ type: 'reviewed', value: reviewed });
+  else try { localStorage.setItem(STORE, JSON.stringify(reviewed)); } catch (e) { /* see above */ }
+}
+// ---- Files marked Viewed on GitHub. A file counts as viewed once every changed symbol in
+// it is ticked; a file already viewed there arrives with its symbols ticked.
+const viewed = new Set(Array.isArray(HOST.viewed) ? HOST.viewed : []);
+const syncViewed = !!(vsc && HOST.syncViewed);
+const viewedNote = h('span', { class: 'note' });
+const everySym = () => [...R.flows.flatMap(f => f.symbols), ...R.isolated, ...R.tests];
+const fileDone = file => { const syms = everySym().filter(s => s.file === file && reviewable(s)); return syms.length > 0 && syms.every(isReviewed); };
+function refreshViewed(error) {
+  if (!syncViewed) return;
+  viewedNote.className = error ? 'err' : 'note';
+  viewedNote.textContent = error || `Ticks sync with Viewed on GitHub: ${viewed.size} of ${plural(HOST.viewedTotal || viewed.size, 'file')} viewed.`;
+}
+let viewedQueue = Promise.resolve();
+// Files whose Viewed mark is being sent to GitHub: a check of GitHub's state must not undo them meanwhile.
+const sending = new Map();
+function syncFile(file) {
+  if (!syncViewed) return;
+  sending.set(file, (sending.get(file) || 0) + 1);
+  viewedQueue = viewedQueue.then(async () => {
+    const want = fileDone(file);
+    if (want === viewed.has(file)) return;
+    const result = await ask('viewed', { path: file, viewed: want });
+    if (result.ok) { if (want) viewed.add(file); else viewed.delete(file); refreshViewed(); }
+    else refreshViewed(result.error || 'Could not update Viewed on GitHub.');
+  }).finally(() => { if (sending.get(file) > 1) sending.set(file, sending.get(file) - 1); else sending.delete(file); });
+}
+// Viewed marks made or cleared on GitHub while this report is open: tick or untick that file's symbols here.
+function applyViewed(list) {
+  if (!syncViewed) return;
+  const now = new Set(list);
+  let touched = false;
+  for (const file of new Set([...viewed, ...now])) {
+    if (sending.has(file) || now.has(file) === viewed.has(file)) continue;
+    const syms = everySym().filter(s => s.file === file && reviewable(s));
+    if (now.has(file)) {
+      viewed.add(file);
+      for (const s of syms) if (!isReviewed(s)) { reviewed[symId(s)] = symHash(s); touched = true; }
+    } else {
+      viewed.delete(file);
+      for (const s of syms) if (isReviewed(s)) { delete reviewed[symId(s)]; touched = true; }
+    }
+  }
+  if (touched) { saveReviewed(); refreshProgress(); }
+  refreshViewed();
+}
+if (syncViewed) {
+  let pulled = false;
+  for (const s of everySym()) if (viewed.has(s.file) && reviewable(s) && !isReviewed(s)) { reviewed[symId(s)] = symHash(s); pulled = true; }
+  if (pulled) saveReviewed();
+  // Replacing a first look that had no GitHub state: send the files fully ticked in the meantime.
+  if (HOST.restore) for (const file of new Set(everySym().map(s => s.file))) if (fileDone(file) && !viewed.has(file)) syncFile(file);
+  refreshViewed();
+}
+const progressEls = [];
+function refreshProgress() {
+  document.querySelectorAll('.rowwrap').forEach(w => {
+    const s = lookup(w.dataset.key).sym, done = reviewable(s) && isReviewed(s);
+    w.classList.toggle('done', done);
+    w.querySelector('.tick').setAttribute('aria-checked', done);
+    w.parentElement.classList.toggle('done', done);
+    w.querySelector('.stale').hidden = !isStale(s);
+    const talk = w.querySelector('.talk');
+    if (talk) talk.textContent = talkText(s);
+    const needle = filter.text.toLowerCase();
+    const match = !needle || s.name.toLowerCase().includes(needle) || s.file.toLowerCase().includes(needle);
+    w.parentElement.hidden = !match || (filter.hideDone && done) || (filter.hideContext && s.status === 'unchanged');
+  });
+  // Say so when a filter leaves a list empty.
+  document.querySelectorAll('ol.order, ul.plain').forEach(list => {
+    const empty = ![...list.children].some(li => !li.hidden && !li.classList.contains('nomatch'));
+    let note = list.querySelector('.nomatch');
+    if (empty && !note) list.append(h('li', { class: 'nomatch' }, 'Nothing here matches the current filter.'));
+    if (!empty && note) note.remove();
+  });
+  for (const p of progressEls) {
+    const syms = p.syms().filter(reviewable), n = syms.filter(isReviewed).length;
+    const stale = syms.filter(isStale).length;
+    p.text.textContent = `${n} of ${syms.length} reviewed` + (stale ? `, ${stale} changed since your review` : '');
+    p.fill.style.width = syms.length ? `${Math.round(100 * n / syms.length)}%` : '0';
+  }
+}
+function toggleReviewed(key) {
+  const s = lookup(key).sym;
+  if (!reviewable(s)) return;
+  if (isReviewed(s)) delete reviewed[symId(s)]; else reviewed[symId(s)] = symHash(s);
+  saveReviewed();
+  syncFile(s.file);
+  refreshProgress();
+}
+function progress(syms, withNext) {
+  const fill = h('i', {}), text = h('span', {});
+  progressEls.push({ syms, fill, text });
+  return h('div', { class: 'progress' }, h('span', { class: 'bar' }, fill), text,
+    withNext ? h('button', { onclick: () => step('unreviewed') }, 'Next unreviewed') : null);
+}
+
+// ---- Moving through the rows that are on screen.
+let current = null;
+function step(how) {
+  const rows = [...document.querySelectorAll('button.row')].filter(r => r.offsetParent);
+  if (!rows.length) return;
+  const at = rows.findIndex(r => r.dataset.key === current);
+  let next;
+  if (how === 'unreviewed') {
+    const open = r => { const s = lookup(r.dataset.key).sym; return reviewable(s) && !isReviewed(s); };
+    next = rows.slice(at + 1).find(open) || rows.find(open);
+  } else {
+    next = rows[Math.min(rows.length - 1, Math.max(0, at + how))];
+  }
+  if (!next) return;
+  select(next.dataset.key);
+  next.scrollIntoView({ block: 'nearest' });
+}
+document.addEventListener('keydown', e => {
+  if (full.open) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  if (e.key === '/') document.getElementById('filter').focus();
+  else if (e.key === 'j') step(1);
+  else if (e.key === 'k') step(-1);
+  else if (e.key === 'n') step('unreviewed');
+  else if (e.key === 'x' && current) toggleReviewed(current);
+  else if (e.key === 'b' && trail.length) goBack();
+  else if (e.key === ']' && changeNav) changeNav.next();
+  else if (e.key === '[' && changeNav) changeNav.prev();
+  else return;
+  e.preventDefault();
+});
+
+// ---- Dependency graph text, built here so it can be redrawn around a selection or per file.
+const mm = t => String(t).replace(/#/g, '#35;').replace(/;/g, '#59;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/"/g, '#quot;');
+const CLASSES = `  classDef new fill:#d3f9d8,stroke:#2b8a3e,color:#000
+  classDef changed fill:#fff3bf,stroke:#e67700,color:#000
+  classDef unchanged fill:#f1f3f5,stroke:#868e96,color:#000,stroke-dasharray:4 3
+  classDef sel stroke-width:3px
+`;
+function chartText(f, view, sel) {
+  const files = [...new Set(f.symbols.map(s => s.file))];
+  let out = 'flowchart TD\n';
+  if (view.mode === 'files') {
+    files.forEach((file, k) => {
+      const n = f.symbols.filter(s => s.file === file).length;
+      out += `  g${k}["${mm(base(file))}<br/>${n} symbol${n === 1 ? '' : 's'}"]\n`;
+    });
+    const seen = new Set();
+    for (const e of f.edges) {
+      const a = files.indexOf(f.symbols[e.from].file), b = files.indexOf(f.symbols[e.to].file);
+      if (a !== b && !seen.has(a + '>' + b)) { seen.add(a + '>' + b); out += `  g${a} --> g${b}\n`; }
+    }
+    files.forEach((file, k) => {
+      const all = f.symbols.filter(s => s.file === file);
+      out += `  class g${k} ${all.every(s => s.status === 'new') ? 'new' : all.some(s => s.status !== 'unchanged') ? 'changed' : 'unchanged'}\n`;
+    });
+    return out + CLASSES;
+  }
+  // Which symbols to draw: everything, or a centre (a symbol or a file) and what touches it.
+  let keep = null;
+  const centre = view.mode === 'near' ? (sel == null ? null : [sel]) : view.mode === 'file' ? f.symbols.map((s, i) => s.file === view.file ? i : -1).filter(i => i >= 0) : null;
+  if (centre) {
+    keep = new Set(centre);
+    for (const e of f.edges) { if (keep.has(e.from) && centre.includes(e.from)) keep.add(e.to); if (centre.includes(e.to)) keep.add(e.from); }
+  }
+  const shown = i => !keep || keep.has(i);
+  files.forEach((file, k) => {
+    const rows = f.symbols.map((s, i) => [s, i]).filter(([s, i]) => s.file === file && shown(i));
+    if (!rows.length) return;
+    out += `  subgraph f${k}["${mm(file)}"]\n`;
+    for (const [s, i] of rows) out += `    n${i}["${i + 1}. ${mm(s.name)}"]\n`;
+    out += '  end\n';
+  });
+  for (const e of f.edges) {
+    if (!shown(e.from) || !shown(e.to)) continue;
+    out += `  n${e.from} ${e.call ? '-->' : '-.->'}${e.via ? `|"${mm(e.via)}"|` : ''} n${e.to}\n`;
+  }
+  out += CLASSES;
+  f.symbols.forEach((s, i) => { if (shown(i)) out += `  class n${i} ${s.status}\n`; });
+  if (sel != null && shown(sel)) out += `  class n${sel} sel\n`;
+  return out;
+}
+const depViews = [];
+// Where each symbol's code was last scrolled to, so it opens there again.
+const codeScroll = {};
+// Symbols left by following a link out of the code panel, newest last; Back (or b) returns to them.
+const trail = [];
+function follow(key, line) {
+  if (current && current !== key) {
+    trail.push(current);
+    if (trail.length > 50) trail.shift();
+  }
+  select(key, line);
+}
+function goBack() {
+  const key = trail.pop();
+  if (key) select(key);
+}
+
+// ---- Long unchanged stretches inside a symbol fold away, and ] [ step between its changes.
+const FOLD_CONTEXT = 3, FOLD_MIN = 8, FOLD_STEP = 20;
+// The open symbol's next and previous change, for the keys.
+let changeNav = null;
+function foldUnchanged(inner, focusLine) {
+  const rows = [...inner.children].filter(r => r.classList.contains('ln') && !r.classList.contains('del'));
+  const changedAt = r => r.classList.contains('add') || (r.previousElementSibling && r.previousElementSibling.classList.contains('del'));
+  // A symbol without changes (context in a flow) is shown whole.
+  if (!rows.some(changedAt)) return;
+  const keep = rows.map(() => false);
+  rows.forEach((r, i) => {
+    if (changedAt(r) || +r.dataset.n === focusLine) {
+      for (let j = Math.max(0, i - FOLD_CONTEXT); j <= Math.min(rows.length - 1, i + FOLD_CONTEXT); j++) keep[j] = true;
+    }
+    // A line with a conversation stays in sight.
+    if (r.nextElementSibling && r.nextElementSibling.classList.contains('cbox')) keep[i] = true;
+  });
+  for (let i = 0; i < rows.length;) {
+    if (keep[i]) { i++; continue; }
+    let j = i;
+    while (j < rows.length && !keep[j]) j++;
+    if (j - i >= FOLD_MIN) fold(rows.slice(i, j), i === 0, j === rows.length);
+    i = j;
+  }
+}
+function fold(run, atStart, atEnd) {
+  const el = h('div', { class: 'fold' });
+  run.forEach(r => r.classList.add('hid'));
+  const reveal = where => {
+    const shown = where === 'all' ? run.splice(0) : where === 'down' ? run.splice(0, FOLD_STEP) : run.splice(-FOLD_STEP);
+    // A sliver left over is not worth a fold of its own.
+    if (run.length < 4) shown.push(...run.splice(0));
+    shown.forEach(r => r.classList.remove('hid'));
+    paint();
+  };
+  const paint = () => {
+    if (!run.length) { el.remove(); return; }
+    run[0].before(el);
+    // A short stretch opens whole; a long one also opens a few lines at a time, down from the change above or up from the one below.
+    const steps = run.length > FOLD_STEP;
+    // replaceChildren would print a null as text, so leave out the buttons a short stretch doesn't have.
+    el.replaceChildren(...[
+      steps && !atStart ? h('button', { title: `Show ${FOLD_STEP} more lines after the change above`, onclick: () => reveal('down') }, `↓ ${FOLD_STEP}`) : null,
+      h('button', { class: 'all', title: 'Show all of these lines', onclick: () => reveal('all') }, `${run.length} unchanged line${run.length === 1 ? '' : 's'}`),
+      steps && !atEnd ? h('button', { title: `Show ${FOLD_STEP} more lines before the change below`, onclick: () => reveal('up') }, `↑ ${FOLD_STEP}`) : null].filter(Boolean));
+  };
+  paint();
+}
+function changeNavigation(src, inner, nav) {
+  // Each block of changed lines, by its first row.
+  const hunks = [];
+  let inBlock = false;
+  for (const r of inner.children) {
+    if (!r.classList.contains('ln')) continue;
+    const changed = r.classList.contains('add') || r.classList.contains('del');
+    if (changed && !inBlock) hunks.push(r);
+    inBlock = changed;
+  }
+  if (hunks.length < 2) return hunks;
+  const top = r => r.offsetTop - src.offsetTop - 40;
+  // Which change you are at: set by stepping, worked out from the position when you scroll yourself.
+  // (The last change can sit low in the box, where the position alone would name the one before it.)
+  const at = () => {
+    // Scrolled to the end: the lowest change in sight, since the last ones cannot reach the top.
+    if (src.scrollTop + src.clientHeight >= src.scrollHeight - 2) return Math.max(0, hunks.findLastIndex(r => top(r) + 40 < src.scrollTop + src.clientHeight));
+    return Math.max(0, hunks.findLastIndex(r => top(r) <= src.scrollTop + 2));
+  };
+  let cur = 0, stepping = false;
+  const label = h('span', {});
+  const say = () => { label.textContent = `change ${cur + 1} of ${hunks.length}`; };
+  const show = k => {
+    if (k < 0 || k >= hunks.length) return;
+    cur = k;
+    const before = src.scrollTop;
+    src.scrollTop = Math.max(0, top(hunks[k]));
+    stepping = src.scrollTop !== before;
+    hunks[k].classList.add('flash');
+    setTimeout(() => hunks[k].classList.remove('flash'), 700);
+    say();
+  };
+  const next = () => show(cur + 1);
+  const prev = () => show(cur - 1);
+  changeNav = { next, prev };
+  nav.replaceChildren(
+    h('button', { title: 'Previous change ([)', 'aria-label': 'Previous change', onclick: prev }, '↑'), label,
+    h('button', { title: 'Next change (])', 'aria-label': 'Next change', onclick: next }, '↓'));
+  src.addEventListener('scroll', () => {
+    if (stepping) { stepping = false; return; }
+    cur = at();
+    say();
+  }, { passive: true });
+  setTimeout(() => { cur = at(); say(); }, 0);
+  return hunks;
+}
+
+let outsideOpen = false;
+function select(key, focusLine) {
+  if (full.open) full.close();
+  current = key;
+  shown = lookup(key).sym;
+  const { sym, flow, idx, fi } = lookup(key);
+  document.querySelectorAll('.row.sel').forEach(r => r.classList.remove('sel'));
+  document.querySelectorAll(`.row[data-key="${key}"]`).forEach(r => r.classList.add('sel'));
+  const calls = {}, rel = h('div', { class: 'rel' });
+  const lineList = ls => (ls.length === 1 ? 'line ' : 'lines ') + ls.join(', ');
+  const relation = (e, incoming) => {
+    const kind = !e.via || e.via.startsWith('through ') ? (e.call ? 'call' : 'use') : /^(GET|POST|PUT|PATCH|DELETE) /.test(e.via) ? 'http' : e.via.startsWith('table ') ? 'table' : 'signal';
+    return { call: ['Calls', 'Called by'], use: ['Uses', 'Used by'], http: ['Requests', 'Requested by'], signal: ['Triggers', 'Triggered by'], table: ['Changes the table of', 'Table changed by'] }[kind][incoming ? 1 : 0];
+  };
+  if (flow) {
+    const out = flow.edges.filter(e => e.from === idx), inc = flow.edges.filter(e => e.to === idx);
+    for (const e of out) for (const l of e.lines) (calls[l] ||= []).push(e.to);
+    const jump = (i, line) => h('button', { class: 'v', onclick: () => follow(`f${fi}:${i}`, line) }, flow.symbols[i].name);
+    for (const e of out) rel.append(h('span', { class: 'k' }, relation(e, false)), jump(e.to, null), h('span', { class: 'l' }, (e.via ? e.via + ', ' : '') + lineList(e.lines)));
+    for (const e of inc) rel.append(h('span', { class: 'k' }, relation(e, true)), jump(e.from, e.lines[0]), h('span', { class: 'l' }, lineList(e.lines)));
+    const dv = depViews[fi];
+    if (dv && dv.view.mode === 'near') dv.redraw(idx);
+    else if (dv) dv.sel = idx;
+  }
+  const fileLink = (file, line, label, cls) => {
+    const u = editorUrl(file, line);
+    return u ? h('a', { class: cls, href: u, 'data-file': file, 'data-line': line }, label) : h('span', { class: cls }, label);
+  };
+  // Unchanged code outside the PR is reference, not navigation: it folds away so the code stays in view.
+  let outside = null;
+  if (sym.callers && sym.callers.length) {
+    const list = h('div', { class: 'rel' });
+    for (const c of sym.callers) list.append(h('span', { class: 'k' }, c.call ? 'Called by' : 'Used by'), h('span', { class: 'v' }, c.name), fileLink(c.file, c.line, `${base(c.file)}:${c.line}`, 'l'));
+    if (sym.callers_total > sym.callers.length) list.append(h('span', { class: 'sub' }, `and ${sym.callers_total - sym.callers.length} more`));
+    const total = sym.callers_total || sym.callers.length;
+    outside = h('details', { class: 'outside', open: outsideOpen ? '' : null, ontoggle: e => { outsideOpen = e.currentTarget.open; } },
+      h('summary', {}, `Used in ${plural(total, 'place')} outside this PR`), list);
+  }
+  const url = editorUrl(sym.file, focusLine || sym.line);
+  const nav = h('span', { class: 'chnav' });
+  changeNav = null;
+  let placeCode = null;
+  const head = h('header', {},
+    h('div', { class: 'title' }, dotted(sym.name)),
+    h('div', { class: 'actions' },
+      trail.length ? h('button', { class: 'open back', title: 'Back to where you were (b)', onclick: goBack }, `← ${lookup(trail[trail.length - 1]).sym.name.split('.').pop()}`) : null,
+      vsc && HOST.prUrl && sym.status !== 'unchanged' ? h('a', { class: 'open', href: '#', title: 'Write a comment on the first changed line. Hover a changed line and press + to pick another.', 'data-comment': sym.file, 'data-line': (sym.code && sym.code.changed.includes(focusLine) && focusLine) || (sym.code && sym.code.changed[0]) || sym.line }, 'Comment') : null,
+      vsc && sym.status === 'changed' ? h('a', { class: 'open', href: '#', 'data-diff': sym.file, 'data-line': focusLine || sym.line }, 'Open diff') : null,
+      url ? h('a', { class: 'open', href: url, 'data-file': sym.file, 'data-line': focusLine || sym.line }, vsc ? 'Open in editor' : `Open in ${R.editor === 'vscode' ? 'VS Code' : R.editor}`) : null),
+    h('div', { class: 'meta' }, h('span', {}, KIND[sym.kind] || sym.kind), h('span', { class: 'file', title: sym.file }, `${sym.file}:${lines(sym)}`), delta(sym), historyNote(sym.file)));
+  panel.replaceChildren(head);
+  if ((sym.flags && sym.flags.length) || sym.signature) {
+    panel.append(h('div', { class: 'flags' },
+      (sym.flags || []).map(f => h('div', { class: f.level }, f.text)),
+      sym.signature ? h('div', { class: 'sig' }, h('del', {}, sym.name.split('.').pop() + sym.signature.before), h('br', {}), h('ins', {}, sym.name.split('.').pop() + sym.signature.after)) : null));
+  }
+  if (rel.children.length) panel.append(rel);
+  if (outside) panel.append(outside);
+  const src = h('div', { class: 'src' });
+  if (!sym.code) {
+    src.append(h('div', { class: 'empty' }, 'Source not available for this symbol.'));
+    panel.append(src);
+  } else {
+    const inner = h('div', { class: 'src-in' });
+    const changed = new Set(sym.code.changed);
+    const canComment = vsc && HOST.prUrl;
+    const removed = {};
+    for (const b of sym.code.removed || []) (removed[b.before] ||= []).push(...b.lines);
+    let focusEl = null;
+    sym.code.lines.forEach((text, k) => {
+      const n = sym.code.start + k, u = editorUrl(sym.file, n);
+      for (const gone of removed[n] || []) inner.append(h('div', { class: 'ln del' }, h('span', { class: 'n' }, '−'), h('span', { class: 't' }, tint(gone))));
+      const row = h('div', { class: 'ln' + (changed.has(n) ? ' add' : '') + (calls[n] ? ' call' : '') + (n === focusLine ? ' focus' : ''), 'data-n': n },
+        u ? h('a', { class: 'n', href: u, 'data-file': sym.file, 'data-line': n, title: 'Open this line in the editor' }, n) : h('span', { class: 'n' }, n),
+        // GitHub accepts comments on lines the pull request changed.
+        canComment ? (changed.has(n) ? h('a', { class: 'cm', href: '#', title: `Comment on line ${n}`, 'aria-label': `Comment on line ${n}`, 'data-comment': sym.file, 'data-line': n }, '+') : h('span', { class: 'cm off' })) : null,
+        h('span', { class: 't' }, tint(text)),
+        (calls[n] || []).map(t => h('button', { class: 'go', title: 'Show ' + flow.symbols[t].name, onclick: () => follow(`f${fi}:${t}`) }, flow.symbols[t].name)));
+      if (n === focusLine) focusEl = row;
+      inner.append(row);
+    });
+    src.append(inner);
+    lineNotes(sym, inner);
+    foldUnchanged(inner, focusLine);
+    if (sym.code.truncated) src.append(h('div', { class: 'empty' }, `Cut short here. The symbol continues to line ${sym.end_line}.`));
+    panel.append(src);
+    const hunks = changeNavigation(src, inner, nav);
+    if (hunks.length > 1) src.before(nav);
+    // Scroll the code box only. scrollIntoView would also move the page.
+    // A symbol opens at the line asked for, else where it was left, else at its first change.
+    // Done once the panel is complete: until the legend is in, the box is taller and would cap the position.
+    placeCode = () => {
+      src.scrollTop = focusEl ? Math.max(0, focusEl.offsetTop - src.offsetTop - src.clientHeight / 2)
+        : key in codeScroll ? codeScroll[key] : hunks.length ? Math.max(0, hunks[0].offsetTop - src.offsetTop - 40) : 0;
+    };
+    src.addEventListener('scroll', () => { codeScroll[key] = src.scrollTop; }, { passive: true });
+  }
+  panel.append(h('div', { class: 'legend' },
+    h('span', {}, h('span', { class: 'sw', style: 'background:var(--add);border-left:3px solid var(--addbar)' }), 'Added or changed'),
+    h('span', {}, h('span', { class: 'sw', style: 'background:var(--del);border-left:3px solid var(--delbar)' }), 'Removed'),
+    vsc && HOST.prUrl ? h('span', {}, 'Hover a changed line and press + to comment. Shift-click a second + to cover several lines.') : null,
+    flow ? h('span', {}, 'A name at the end of a line jumps to that symbol') : null));
+  if (placeCode) placeCode();
+}
+
+// How often the file changed in the year before this PR, from git.
+function historyNote(file) {
+  const t = (R.history || {})[file];
+  if (!t) return null;
+  if (!t.commits) return h('span', { class: 'hist', title: 'From git history before this PR' }, 'File untouched for a year before this PR');
+  const days = Math.max(0, Math.round((Date.now() / 1000 - t.last) / 86400));
+  const ago = days < 1 ? 'today' : days < 60 ? `${plural(days, 'day')} ago` : `${plural(Math.round(days / 30), 'month')} ago`;
+  return h('span', { class: 'hist' + (t.commits >= 12 ? ' hot' : ''), title: `From git history before this PR. Most changes by ${t.top}.` },
+    `File changed ${plural(t.commits, 'time')} in the past year${t.authors > 1 ? ` by ${t.authors} people` : ` by ${t.top}`}, last ${ago}`);
+}
+
+// A few words for the row; the code panel has the full sentence.
+function flagLabel(flags, warns) {
+  const short = f => /^Signature changed, and/.test(f.text) ? 'callers not updated' : /^Used outside this PR, and no test/.test(f.text) ? 'no test'
+    : /^Signature changed/.test(f.text) ? 'signature changed' : /^No test changed/.test(f.text) ? 'test not updated' : f.text;
+  return flags.filter(f => !warns || f.level === 'warn').map(short).join(', ');
+}
+function symRow(key, s) {
+  const warns = (s.flags || []).filter(f => f.level === 'warn').length, notes = (s.flags || []).length - warns;
+  const tick = reviewable(s)
+    ? h('button', { class: 'tick', role: 'checkbox', 'aria-checked': 'false', 'aria-label': `Reviewed ${s.name}`, title: 'Mark as reviewed (x)', onclick: () => toggleReviewed(key) })
+    : h('span', { class: 'tick none' });
+  return h('div', { class: 'rowwrap', 'data-key': key }, tick,
+    h('button', { class: 'row' + (s.status === 'unchanged' ? ' ctx' : ''), 'data-key': key, onclick: () => select(key) },
+      h('span', { class: 'name' }, dotted(s.name)), delta(s),
+      h('span', { class: 'where' },
+        h('span', {}, KIND[s.kind] || s.kind),
+        h('span', { class: 'file', title: s.file }, `${base(s.file)}:${lines(s)}`),
+        h('span', { title: s.file }, dir(s.file)),
+        h('span', { class: 'stale', hidden: 'hidden' }, 'changed since your review'),
+        threadsIn(s).length ? h('span', { class: 'talk' }, talkText(s)) : null,
+        ciIn(s).length ? h('span', { class: 'flag' + (ciIn(s).some(p => p.level === 'error') ? '' : ' note'), title: ciIn(s).map(p => p.title || p.message).join('\n') }, ciIn(s).some(p => p.level === 'error') ? 'fails in CI' : 'CI warning') : null,
+        warns || notes ? h('span', { class: 'flag' + (warns ? '' : ' note'), title: s.flags.map(f => f.text).join('\n') }, flagLabel(s.flags, warns)) : null,
+        s.callers_total ? h('span', { class: 'out', title: 'Unchanged code outside this PR refers to this symbol' }, `${plural(s.callers_total, 'use')} outside this PR`) : null)));
+}
+
+// Test files that refer to changed code, with a way to run just those.
+function runLine(lead, files, none, changed = [], show = 6) {
+  if (!files.length) return none ? h('p', { class: 'note runtests' }, none) : null;
+  // A test file opens at its first line that refers to the changed code.
+  const testLink = t => {
+    // A test file this change edits opens at its first changed line.
+    const edited = R.tests.filter(s => s.file === t).map(s => (s.code && s.code.changed.length ? Math.min(...s.code.changed) : s.line));
+    const line = (R.test_lines || {})[t] || (edited.length ? Math.min(...edited) : 1), u = editorUrl(t, line);
+    const label = h('code', {}, base(t));
+    return u ? h('a', { class: 'test', href: u, title: `Open ${t} at line ${line}, where it first refers to this change`, 'data-file': t, 'data-line': line }, label) : h('span', { title: t }, label);
+  };
+  const item = (t, i) => [i ? ', ' : '', testLink(t), changed.includes(t) ? ' (changed in this PR)' : ''];
+  const shownFiles = files.slice(0, show);
+  return h('p', { class: 'note runtests' }, lead, shownFiles.map(item),
+    files.length > shownFiles.length ? h('button', { class: 'more', title: files.slice(show).join('\n'), onclick: e => e.currentTarget.replaceWith(...files.slice(show).flatMap((t, i) => item(t, i + show))) }, show ? ` and ${files.length - show} more` : plural(files.length, 'file')) : null,
+    vsc ? [h('button', { title: 'Runs these test files in a terminal', onclick: () => vsc.postMessage({ type: 'runTests', files }) }, files.length === 1 ? 'Run it' : `Run these ${files.length}`),
+      h('button', { onclick: () => vsc.postMessage({ type: 'copyTests', files }) }, 'Copy command')] : null);
+}
+// Failing checks and what they point at. A problem in code this report shows opens there.
+function ciPanel() {
+  if (!ci.failing.length && !ci.problems.length) return null;
+  const errors = ci.problems.filter(p => p.level === 'error').length;
+  const item = p => {
+    const key = findSymbol(p.path, p.line), where = `${p.path}:${p.line}`;
+    const go = key ? h('button', { class: 'v', title: 'Show this line in the report', onclick: () => {
+      const fi = /^f(\d+):/.exec(key);
+      if (fi && showOrder[+fi[1]]) showOrder[+fi[1]]();
+      select(key, p.line);
+    } }, where) : editorUrl(p.path, p.line) ? h('a', { href: editorUrl(p.path, p.line), 'data-file': p.path, 'data-line': p.line }, where) : h('code', {}, where);
+    return h('li', { class: p.level }, go, ' ', h('span', {}, (p.title && p.title !== p.path ? p.title : p.message).split('\n')[0]));
+  };
+  return h('details', { class: 'ci' },
+    h('summary', {}, ci.failing.length ? `${plural(ci.failing.length, 'check')} failing` : 'Checks passing',
+      ci.problems.length ? h('span', { class: 'note' }, `${plural(ci.problems.length, errors === ci.problems.length ? 'failure' : 'problem')} on lines of code`) : null),
+    ci.failing.length ? h('p', {}, 'Failing: ', ci.failing.map((c, i) => [i ? ', ' : '', c.url ? h('a', { href: c.url }, c.name) : c.name])) : null,
+    ci.problems.length ? h('ul', {}, ci.problems.slice(0, 40).map(item)) : null);
+}
+const NOTES = {
+  scip: 'Links are exact, from the SCIP index.',
+  editor: "Links are exact, from the editor's language server.",
+  'scip+names': 'Links are exact where the SCIP index covers a file, and matched by name elsewhere.',
+  names: 'Links are matched by name, so some may be missing where names collide.',
+};
+add(
+  h('h1', {}, 'How this change fits together'),
+  h('div', { class: 'range' }, h('code', {}, R.head), h('span', { class: 'to' }, 'compared with'), h('code', {}, R.base),
+    R.ticket ? [h('span', { class: 'to' }, 'for ticket'), R.ticket.url ? h('a', { class: 'ticket', href: R.ticket.url, title: 'Open the ticket' }, R.ticket.key) : h('code', { title: 'Set a ticket link in the settings to make this a link' }, R.ticket.key)] : null),
+  HOST.prUrl || HOST.checks || HOST.decision ? h('div', { class: 'range' },
+    HOST.prUrl ? h('a', { class: 'gh', href: HOST.prUrl, title: 'Open this pull request on GitHub' }, 'Open on GitHub ↗') : null,
+    ci.issues.map(i => h('a', { class: 'issue', href: i.url, title: `${i.title} (${i.state.toLowerCase()})` }, `Closes #${i.number}`, h('span', {}, i.title))),
+    HOST.switchTo ? h('button', { class: 'gh', 'data-post': 'checkout', 'data-lock': '', title: 'Your files are on another branch, so links are matched by name. This stashes your changes and switches to the pull request, so the editor resolves links exactly. Return switches you back.' }, `Switch to ${HOST.switchTo}`) : null,
+    HOST.returnTo ? h('button', { class: 'gh', 'data-post': 'return', 'data-lock': '', title: 'Switch back and restore the changes stashed when you switched' }, `Return to ${HOST.returnTo}`) : null,
+    HOST.checks ? h('a', { class: 'state ' + ({ SUCCESS: 'good', FAILURE: 'bad', ERROR: 'bad' }[HOST.checks] || ''), href: HOST.prUrl + '/checks' },
+      ({ SUCCESS: 'Checks passing', FAILURE: 'Checks failing', ERROR: 'Checks failing', PENDING: 'Checks running', EXPECTED: 'Checks running' }[HOST.checks] || 'Checks: ' + HOST.checks.toLowerCase())) : null,
+    HOST.decision ? h('span', { class: 'state ' + ({ APPROVED: 'good', CHANGES_REQUESTED: 'bad' }[HOST.decision] || '') },
+      ({ APPROVED: 'Approved', CHANGES_REQUESTED: 'Changes requested', REVIEW_REQUIRED: 'Review required' }[HOST.decision] || HOST.decision)) : null) : null,
+  ciPanel(),
+  h('ul', { class: 'facts' },
+    h('li', {}, h('b', {}, R.files_changed), ` ${R.files_changed === 1 ? 'file' : 'files'} changed`),
+    h('li', {}, h('b', {}, R.symbols_changed), ` ${R.symbols_changed === 1 ? 'symbol' : 'symbols'} changed`),
+    h('li', {}, h('b', {}, R.flows.length), ` connected ${R.flows.length === 1 ? 'flow' : 'flows'}`)),
+  h('p', { class: 'how' + (R.resolution === 'scip' || R.resolution === 'editor' ? ' exact' : '') }, NOTES[R.resolution] || ''),
+  progress(() => [...R.flows.flatMap(f => f.symbols), ...R.isolated, ...R.tests], true),
+  h('div', { class: 'tools' },
+    h('input', { id: 'filter', type: 'search', placeholder: 'Filter by name or file', 'aria-label': 'Filter symbols by name or file',
+      oninput: e => { filter.text = e.target.value.trim(); refreshProgress(); } }),
+    ...[['hideDone', 'Hide reviewed'], ['hideContext', 'Hide unchanged context']].map(([key, label]) =>
+      h('button', { 'aria-pressed': 'false', onclick: e => { filter[key] = !filter[key]; e.currentTarget.setAttribute('aria-pressed', filter[key]); refreshProgress(); } }, label)),
+    viewedNote),
+  // Left out when the one flow's own line would say the same.
+  (all => R.flows.length === 1 && all.length === (R.flows[0].run_tests || []).length ? null : runLine('Tests for this whole change: ', all, '', [], 0))(
+    [...new Set([...R.flows.flatMap(f => f.run_tests || []), ...(R.isolated_run_tests || []), ...R.tests.map(s => s.file)])].sort()),
+  canReview ? discussionPanel() : null,
+  canReview ? reviewPanel() : null,
+  h('details', { class: 'keys' }, h('summary', {}, 'Keyboard shortcuts'), h('p', {}, h('kbd', {}, 'j'), h('kbd', {}, 'k'), ' move through symbols ', h('kbd', {}, 'x'), ' mark reviewed ', h('kbd', {}, 'n'), ' next unreviewed ', h('kbd', {}, 'b'), ' back ', h('kbd', {}, '['), h('kbd', {}, ']'), ' previous and next change ', h('kbd', {}, '/'), ' filter')));
+
+// One full-window dialog. A diagram's view moves into it while open, so its clicks and mode buttons keep working.
+const full = h('dialog', { id: 'full', 'aria-label': 'Diagram' });
+const fullTitle = h('span', {});
+// Pan and zoom as in design tools: drag or scroll to move, pinch or Ctrl/⌘-scroll to zoom.
+// It moves the SVG's viewBox, so text stays sharp. A diagram starts fitted to the window.
+const stage = () => full.querySelector('.diagram svg');
+function vbox(svg) {
+  if (!svg.__vb) { const b = svg.viewBox.baseVal; svg.__vb = { x: b.x, y: b.y, w: b.width, h: b.height, home: [b.x, b.y, b.width, b.height] }; }
+  return svg.__vb;
+}
+const setBox = (svg, v) => svg.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`);
+function pan(svg, dx, dy) {
+  const v = vbox(svg), s = svg.getScreenCTM().a;
+  v.x -= dx / s; v.y -= dy / s;
+  setBox(svg, v);
+}
+function zoomAt(svg, f, cx, cy) {
+  const v = vbox(svg);
+  f = Math.min(Math.max(f, v.home[2] / 40 / v.w), v.home[2] * 2 / v.w);
+  const p = new DOMPoint(cx, cy).matrixTransform(svg.getScreenCTM().inverse());
+  v.x = p.x - (p.x - v.x) * f; v.y = p.y - (p.y - v.y) * f; v.w *= f; v.h *= f;
+  setBox(svg, v);
+}
+function zoomMid(f) {
+  const svg = stage();
+  if (!svg) return;
+  const r = svg.getBoundingClientRect();
+  zoomAt(svg, f, r.left + r.width / 2, r.top + r.height / 2);
+}
+function fit(svg) {
+  if (!svg || !svg.__vb) return;
+  [svg.__vb.x, svg.__vb.y, svg.__vb.w, svg.__vb.h] = svg.__vb.home;
+  setBox(svg, svg.__vb);
+}
+full.append(h('header', {}, fullTitle, h('span', { class: 'hint' }, 'Drag or scroll to move. Pinch or Ctrl/⌘-scroll to zoom.'),
+  h('button', { class: 'zoom', title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => zoomMid(1.25) }, '−'),
+  h('button', { class: 'zoom', title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => zoomMid(0.8) }, '+'),
+  h('button', { class: 'zoom', title: 'Show the whole diagram', onclick: () => fit(stage()) }, 'Fit'),
+  h('button', { onclick: () => full.close() }, 'Close (Esc)')));
+full.addEventListener('wheel', e => {
+  const svg = stage();
+  if (!svg || !e.target.closest('.diagram')) return;
+  e.preventDefault();
+  // A trackpad pinch arrives as a wheel event with ctrlKey set.
+  // A mouse wheel notch is about 100, a pinch a few units, so each step is capped.
+  if (e.ctrlKey || e.metaKey) zoomAt(svg, Math.exp(Math.max(-30, Math.min(30, e.deltaY)) * 0.01), e.clientX, e.clientY);
+  else pan(svg, -e.deltaX, -e.deltaY);
+}, { passive: false });
+// A press that moves more than a few pixels is a drag, and the click that ends it is swallowed,
+// so a box can still be clicked to open its code.
+let drag = null, dragged = false;
+full.addEventListener('pointerdown', e => {
+  const area = e.target.closest('.diagram');
+  if (e.button || !area || !stage()) return;
+  dragged = false;
+  drag = { x: e.clientX, y: e.clientY, area, id: e.pointerId, moved: false };
+});
+full.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!drag.moved) {
+    if (Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    drag.area.setPointerCapture(drag.id);
+    drag.area.classList.add('dragging');
+  }
+  pan(stage(), dx, dy);
+  drag.x = e.clientX; drag.y = e.clientY;
+});
+const endDrag = () => {
+  if (!drag) return;
+  dragged = drag.moved;
+  drag.area.classList.remove('dragging');
+  drag = null;
+};
+full.addEventListener('pointerup', endDrag);
+full.addEventListener('pointercancel', endDrag);
+full.addEventListener('click', e => { if (dragged) { dragged = false; e.stopPropagation(); e.preventDefault(); } }, true);
+full.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === '+' || e.key === '=') zoomMid(0.8);
+  else if (e.key === '-') zoomMid(1.25);
+  else if (e.key === '0') fit(stage());
+});
+let fullBack = null;
+full.addEventListener('close', () => {
+  // Back in the page the diagram is drawn at its own size again.
+  const svg = stage();
+  if (svg && svg.__vb) { fit(svg); delete svg.__vb; }
+  if (fullBack) fullBack.replaceWith(full.lastChild);
+  fullBack = null;
+});
+document.body.append(full);
+function openFull(view, title, reading = false) {
+  if (full.open) return;
+  fullBack = document.createComment('');
+  view.before(fullBack);
+  full.append(view);
+  fullTitle.textContent = title;
+  // Text to read rather than a diagram to move around.
+  full.classList.toggle('reading', reading);
+  full.showModal();
+}
+
+const diagrams = [];
+// Set once Mermaid has loaded. Tabs call it so a diagram draws as soon as its tab opens.
+let drawDiagram = null;
+R.flows.forEach((f, fi) => {
+  // Each flow folds away under its heading.
+  const box = h('details', { class: 'flow', open: '' });
+  const put = (...kids) => box.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
+  add(box);
+  put(h('summary', { title: 'Fold or unfold this flow' }, h('h2', {}, `Flow ${fi + 1}, starting at `, h('code', {}, f.title)),
+    h('p', {}, `${plural(f.changed, 'changed symbol')} across ${plural(f.files, 'file')}.`)),
+    progress(() => f.symbols, false));
+  put(runLine('Tests that refer to this code: ', f.run_tests || f.tests, f.changed ? 'No test refers directly to the changed code in this flow.' : '', f.tests));
+
+  // One view at a time, so the page stays short and nothing is far from the code panel.
+  const views = [];
+  const order = h('div', { class: 'view' },
+    h('p', { class: 'note' }, R.order === 'bottom-up' ? 'Dependencies come before the code that uses them.' : 'Callers come before the code they use.'),
+    h('ol', { class: 'order' }, f.symbols.map((s, i) => h('li', { class: s.status, 'data-n': i + 1 }, symRow(`f${fi}:${i}`, s)))));
+  views.push(['Reading order', order]);
+
+  const dep = h('div', { class: 'diagram' });
+  // Three ways to draw the graph: all of it, one symbol and what touches it, or one box per file.
+  const dv = { view: { mode: f.symbols.length > 25 ? 'files' : 'all' }, sel: null };
+  const files = [...new Set(f.symbols.map(s => s.file))];
+  const modes = h('div', { class: 'modes' });
+  const diagram = { el: dep, text: '', bind: svg => svg.querySelectorAll('g.node').forEach(g => {
+    const m = /flowchart-([ng])(\d+)-\d+$/.exec(g.id);
+    if (m && m[1] === 'n') g.addEventListener('click', () => select(`f${fi}:${m[2]}`));
+    if (m && m[1] === 'g') g.addEventListener('click', () => setMode({ mode: 'file', file: files[+m[2]] }));
+  }) };
+  const paint = () => {
+    const missing = dv.view.mode === 'near' && dv.sel == null;
+    diagram.text = chartText(f, missing ? { mode: 'all' } : dv.view, dv.sel);
+    diagram.queued = false;
+    if (drawDiagram && dep.offsetParent) drawDiagram(diagram);
+    modes.replaceChildren(
+      ...[['all', 'Whole flow'], ['near', 'Around the selected symbol'], ['files', 'One box per file']].map(([mode, label]) =>
+        h('button', { 'aria-pressed': String(dv.view.mode === mode), onclick: () => setMode({ mode }) }, label)),
+      dv.view.mode === 'file' ? h('span', { class: 'note' }, `Showing ${base(dv.view.file)} and what touches it`) : '',
+      missing ? h('span', { class: 'note' }, 'Select a symbol to centre on it') : '');
+  };
+  const setMode = view => { dv.view = view; paint(); };
+  dv.redraw = idx => { dv.sel = idx; paint(); };
+  depViews[fi] = dv;
+  paint();
+  views.push(['Dependencies', h('div', { class: 'view' }, modes, h('p', { class: 'note' }, 'Solid lines call, dotted lines use. Select a box to see its code.'), dep)]);
+  diagrams.push(diagram);
+  // All sequences share one tab, with a picker when there are several, so the tabs stay on one line.
+  if (f.sequences.length) {
+    const picker = h('div', { class: 'modes' }), entry = h('code', {}), seqView = h('div', { class: 'view' });
+    const seqs = f.sequences.map(s => {
+      const el = h('div', { class: 'diagram', hidden: 'hidden' });
+      const d = { el, text: s.mermaid, entry: s.entry, bind: svg => svg.querySelectorAll('.messageText').forEach((t, k) => {
+        const st = s.steps[k];
+        if (st) t.addEventListener('click', () => st.from == null ? select(`f${fi}:${st.to}`) : select(`f${fi}:${st.from}`, st.line));
+      }) };
+      diagrams.push(d);
+      return d;
+    });
+    const pick = k => {
+      seqs.forEach((d, i) => { d.el.hidden = i !== k; });
+      entry.textContent = seqs[k].entry;
+      picker.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === k)));
+      if (drawDiagram && seqs[k].el.offsetParent) drawDiagram(seqs[k]);
+    };
+    if (seqs.length > 1) seqs.forEach((d, i) => picker.append(h('button', { onclick: () => pick(i) }, `From ${d.entry}`)));
+    seqView.append(seqs.length > 1 ? picker : '', h('p', { class: 'note' }, 'What can happen starting from ', entry, ', in source order. Select an arrow label to see the calling line.'), ...seqs.map(d => d.el));
+    pick(0);
+    views.push([seqs.length === 1 ? 'Call sequence' : `Sequences (${seqs.length})`, seqView]);
+  }
+  const tabs = h('div', { class: 'tabs', role: 'tablist' });
+  let cur = 0;
+  const fullBtn = h('button', { class: 'full', title: 'Open this diagram in a full-window view',
+    onclick: () => openFull(views[cur][1], `Flow ${fi + 1}, starting at ${f.title}: ${views[cur][0]}`) }, 'Full window');
+  const show = k => {
+    cur = k;
+    views.forEach(([, el], i) => {
+      el.hidden = i !== k;
+      tabs.children[i].setAttribute('aria-selected', i === k);
+    });
+    const d = diagrams.find(d => views[k][1].contains(d.el) && !d.el.hidden);
+    fullBtn.hidden = !d;
+    if (d && drawDiagram) drawDiagram(d);
+  };
+  views.forEach(([label], i) => tabs.append(h('button', { role: 'tab', onclick: () => show(i) }, label)));
+  tabs.append(fullBtn);
+  put(tabs, ...views.map(v => v[1]));
+  show(0);
+  // A folded flow has no layout, so draw its diagram when it opens.
+  box.addEventListener('toggle', () => { if (box.open) show(cur); });
+  showOrder[fi] = () => { box.open = true; show(0); };
+});
+
+function table(title, lead, group, rows, tests) {
+  if (!rows.length) return;
+  add(h('h2', {}, title), h('p', { class: 'note' }, lead), tests ? runLine('Tests that refer to this code: ', tests) : null,
+    h('ul', { class: 'plain' }, rows.map((s, i) => h('li', {}, symRow(`${group}:${i}`, s)))));
+}
+table('Isolated changes', 'Not connected to any other changed symbol.', 'iso', R.isolated, R.isolated_run_tests || []);
+table('Changed tests', 'Test code that is not tied to one of the flows above.', 'test', R.tests);
+// What was removed, folded under its name, as GitHub shows it in red.
+// A table row whose removed code folds open in a full-width row under it, as GitHub shows it in red.
+// The code gets its own row so its long lines never squeeze the other columns.
+function goneRows(label, cells, code, total) {
+  if (!code || !code.length) return h('tr', {}, h('td', {}, label), cells);
+  const more = total > code.length ? h('div', { class: 'more' }, `and ${total - code.length} more lines`) : null;
+  const body = h('tr', { class: 'gone', hidden: 'hidden' }, h('td', { colspan: 1 + cells.length }, h('pre', {}, code.join('\n')), more));
+  return [h('tr', {}, h('td', {}, h('details', { class: 'gone', ontoggle: e => { body.hidden = !e.currentTarget.open; } }, h('summary', {}, label))), cells), body];
+}
+if (R.deleted && R.deleted.length) {
+  add(h('h2', {}, 'Removed symbols'), h('p', { class: 'note' }, 'Mentions are matched by name, so treat them as leads to check.'),
+    h('table', {}, h('tr', {}, h('th', {}, 'Symbol'), h('th', {}, 'Was at'), h('th', {}, 'Note')),
+      R.deleted.map(d => goneRows([h('code', {}, dotted(d.name)), ' ', h('span', { class: 'note' }, KIND[d.kind] || d.kind)], [
+        h('td', { class: 'mono' }, `${d.file}:${d.line}`),
+        h('td', {}, d.moved_to ? ['moved to ', h('code', {}, d.moved_to)]
+          : !d.mentions_total ? 'no remaining mentions found'
+          : [h('span', { class: 'warn' }, 'possibly still referenced'), ' at ',
+             d.mentions.map((m, i) => [i ? ', ' : '', (() => { const u = editorUrl(m.file, m.line); return u ? h('a', { href: u, 'data-file': m.file, 'data-line': m.line }, `${m.file}:${m.line}`) : `${m.file}:${m.line}`; })()]),
+             d.mentions_total > d.mentions.length ? ` and ${d.mentions_total - d.mentions.length} more` : ''])], d.code))));
+}
+if (R.unlinked_requests.length) {
+  add(h('h2', {}, 'Requests not linked'), h('table', {},
+    h('tr', {}, h('th', {}, 'Request'), h('th', {}, 'In'), h('th', {}, 'Reason')),
+    R.unlinked_requests.map(u => h('tr', {}, h('td', {}, h('code', {}, u.path ? `${u.method} ${u.path}` : `${u.method} (runtime URL)`)),
+      h('td', {}, h('code', {}, u.symbol), ' ', h('span', { class: 'mono' }, `${u.file}:${u.line}`)),
+      h('td', {}, u.reason)))));
+}
+if (R.other_files.length) {
+  add(h('h2', {}, 'Other files'), h('table', {},
+    h('tr', {}, h('th', {}, 'File'), h('th', {}, 'Change'), h('th', {}, 'Note')),
+    R.other_files.map(f => goneRows(h('code', {}, f.path), [h('td', {}, `+${f.added} −${f.removed}`),
+      h('td', {}, f.note, vsc ? h('a', { class: 'diff', href: '#', 'data-diff': f.path, 'data-line': f.line || 1, title: f.status === 'deleted' ? 'Open the file as it was' : 'Open this file in the diff view' }, f.status === 'deleted' ? 'Open old file' : 'Open diff') : null)], f.removed_code, f.removed))));
+}
+
+refreshProgress();
+
+// ---- Tell the host where the reader is, so a report with exact links that replaces this one opens at the
+// same place, and is held back while they type a comment or have a diagram open full-window.
+if (vsc) {
+  let timer = 0;
+  const tellHost = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => vsc.postMessage({ type: 'viewState', value: {
+      y: Math.round(scrollY), current,
+      busy: full.open || [...document.querySelectorAll('textarea')].some(t => t.value.trim()),
+    } }), 120);
+  };
+  addEventListener('scroll', tellHost, { passive: true });
+  document.addEventListener('input', tellHost);
+  document.addEventListener('click', tellHost);
+  full.addEventListener('close', tellHost);
+  const back = HOST.restore;
+  if (back) {
+    if (back.current && document.querySelector(`.row[data-key="${back.current}"]`)) select(back.current);
+    scrollTo(0, back.y || 0);
+  }
+}
+
+// Diagrams render one at a time as they scroll into view, so a long report opens at once.
+const fallback = d => d.el.replaceChildren(h('pre', { class: 'mono', style: 'text-align:left' }, d.text));
+for (const d of diagrams) d.el.replaceChildren(h('div', { class: 'empty' }, 'Rendering diagram…'));
+try {
+  const mermaid = window.mermaid || (await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs')).default;
+  const setup = () => mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict', flowchart: { useMaxWidth: false }, sequence: { useMaxWidth: false } });
+  setup();
+  let n = 0, chain = Promise.resolve();
+  const render = d => {
+    if (d.queued) return chain;
+    d.queued = true;
+    chain = chain.then(async () => {
+      try {
+        const { svg } = await mermaid.render(`prflow-d${n++}`, d.text);
+        d.el.innerHTML = svg;
+        d.bind(d.el.querySelector('svg'));
+      } catch (e) {
+        fallback(d);
+      }
+    });
+    return chain;
+  };
+  const seen = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      seen.unobserve(e.target);
+      render(diagrams.find(d => d.el === e.target));
+    }
+  }, { rootMargin: '800px' });
+  diagrams.forEach(d => seen.observe(d.el));
+  drawDiagram = render;
+  // The theme changed after diagrams were drawn: draw them again in the new one.
+  retheme = () => {
+    setup();
+    for (const d of diagrams) {
+      const drawn = d.queued;
+      d.queued = false;
+      if (drawn && d.el.offsetParent) render(d);
+    }
+  };
+  // A tab that was opened before Mermaid finished loading.
+  diagrams.filter(d => d.el.offsetParent !== null && d.el.getBoundingClientRect().top < innerHeight + 800).forEach(render);
+  window.prflowRenderAll = () => Promise.all(diagrams.map(render));
+  document.documentElement.dataset.rendered = diagrams.length;
+} catch (e) {
+  diagrams.forEach(fallback);
+  document.documentElement.dataset.rendered = 'offline';
+}
+</script>
+</body>
+</html>
