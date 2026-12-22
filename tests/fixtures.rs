@@ -178,6 +178,8 @@ fn check(case: &str) {
         }
     }
     copy_tree(&fixture.join("after"), &repo);
+    // Copying keeps modified times on Windows, so git would take a file of the same size for unchanged. Make it read them all.
+    fs::remove_file(repo.join(".git/index")).unwrap();
     git(&repo, &["add", "--all"]);
     git(&repo, &["commit", "--quiet", "--message", "after"]);
 
